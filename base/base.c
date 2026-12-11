@@ -10,10 +10,10 @@
 
 #define REPO_HOST "raw.githubusercontent.com"
 #define REPO_PATH "/Thebobs2598/tablero-os/main/release/"
-#define BASE_VERSION "base-1"
+#define BASE_VERSION "base-2"
 
 static char upd_state[96] = "sin revisar", app_ver[32] = "", bad_ver[32] = "", prev_ver[32] = "";
-static pid_t app_pid; static double app_start; static int app_exited;
+static pid_t app_pid; static double app_start; static int app_exited, wpa_exited;
 
 static void write_estado(const char *wifi_state) {
   FILE *f = fopen("/tmp/estado.txt.new", "w"); if (!f) return;
@@ -111,7 +111,7 @@ int main(void) {
   mount("tmpfs", "/data", "tmpfs", 0, 0); mkdir("/data/misc", 0755); mkdir("/data/misc/wifi", 0755);
   populate_dev();
 
-  int stage = 0, calib_done = 0, warned = 0; double ts = t0, tupd = 0, tstat = 0; char st[96] = "Iniciando", tmp[4096];
+  int stage = 0, calib_done = 0, wpa_tries = 0; double ts = t0, tupd = 0, tstat = 0; char st[96] = "Iniciando", tmp[4096];
   if (sys_ok) { start_download(); stage = 1; strcpy(st, "Cargando firmware WiFi"); }
   for (;;) {
     poll_android_log(); read_dlout();
@@ -126,9 +126,23 @@ int main(void) {
       else if (t - ts > 15) { addlog("wlan0 no aparecio"); stage = 99; strcpy(st, "WiFi no disponible"); }
     }
     if (stage == 3 && t - ts > 2) {
-      if (wpa_cmd("STATUS", tmp, sizeof tmp) > 0) {
-        if (strstr(tmp, "wpa_state=COMPLETED")) { addlog("conectado al WiFi"); stage = 4; strcpy(st, "Pidiendo IP"); }
-      } else if (t - ts > 20 && !warned) { warned = 1; addlog("wpa_supplicant no responde"); }
+      if (!wpa_exited && wpa_cmd("STATUS", tmp, sizeof tmp) > 0) {
+        if (strstr(tmp, "wpa_state=COMPLETED")) { addlog("conectado al WiFi"); stage = 4; strcpy(st, "Pidiendo IP"); wpa_tries = 0; }
+        else { char *w = strstr(tmp, "wpa_state="); if (w) { char *z = strchr(w, '\n'); if (z) *z = 0; snprintf(st, sizeof st, "WiFi: %.40s", w + 10); } }
+        if (stage == 3 && t - ts > 60) { addlog("sin conexion en 60 s, reintento"); wpa_exited = 1; }
+      } else if (wpa_exited || t - ts > 20) {
+        // wpa_supplicant se cerro o no responde: mostrar por que y reiniciarlo
+        char o[600]; o[0] = 0; readfile("/tmp/wpa.out", o, sizeof o);
+        snprintf(tmp, 64, "wpa_supplicant %s (intento %d)", wpa_exited ? "se cerro" : "no responde", wpa_tries + 1); addlog(tmp);
+        char *l = o + strlen(o); int k = 0; while (l > o && k < 2) { l--; if (*l == '\n') { k++; if (k < 2) *l = 0; } }
+        if (*l == '\n') l++;
+        if (l[0]) { char a[48]; snprintf(a, sizeof a, "%.46s", l); addlog(a); }
+        if (wpa_pid > 0) { kill(wpa_pid, SIGKILL); }
+        if (wpa_fd >= 0) { close(wpa_fd); wpa_fd = -1; }
+        unlink("/tmp/wpa/wlan0");
+        sleep(2); ifup("wlan0"); wpa_exited = 0; wpa_tries++;
+        start_wpa(); ts = now(); strcpy(st, "Conectando al WiFi");
+      }
     }
     if (stage == 4) {
       int r = dhcp();
@@ -151,6 +165,7 @@ int main(void) {
       }
     }
     if (stage >= 6 && (tupd == 0 || t - tupd > 300)) { tupd = t; check_update(); addlog(upd_state); }
+    if (stage >= 6 && wpa_exited) { addlog("wpa_supplicant se cerro"); stage = 3; ts = t; }
     if (stage >= 6 && wpa_fd >= 0 && t - tstat > 30) { // si se cae el WiFi, volver a pedir IP al reconectar
       tstat = t;
       if (wpa_cmd("STATUS", tmp, sizeof tmp) > 0 && !strstr(tmp, "wpa_state=COMPLETED")) { addlog("WiFi desconectado"); stage = 3; ts = t; }
@@ -158,6 +173,6 @@ int main(void) {
     write_estado(stage >= 6 ? "conectado" : st);
     if (app_pid <= 0) draw_base(st, t0);
     usleep(app_pid > 0 ? 500000 : 200000);
-    pid_t w; while ((w = waitpid(-1, 0, WNOHANG)) > 0) if (w == app_pid) app_exited = 1;
+    pid_t w; while ((w = waitpid(-1, 0, WNOHANG)) > 0) { if (w == app_pid) app_exited = 1; if (w == wpa_pid) { wpa_exited = 1; wpa_pid = 0; } }
   }
 }

@@ -207,12 +207,13 @@ static char mac[32];
 static void read_mac(void) { readfile("/sys/class/net/wlan0/address", mac, sizeof mac); }
 // ------------------------------------------------------------------ wpa_supplicant (el de Android)
 static int wpa_fd = -1;
+static pid_t wpa_pid;
 static void start_wpa(void) {
   mkdir("/tmp/wpa", 0770);
   FILE *f = fopen("/tmp/wpa.conf", "w");
   fprintf(f, "ctrl_interface=/tmp/wpa\nap_scan=1\nupdate_config=0\nnetwork={\n ssid=\"%s\"\n psk=\"%s\"\n key_mgmt=WPA-PSK\n scan_ssid=1\n}\n", WIFI_SSID, WIFI_PSK);
   fclose(f);
-  if (fork() == 0) {
+  if ((wpa_pid = fork()) == 0) {
     setsid();
     int o = open("/tmp/wpa.out", O_WRONLY | O_CREAT | O_TRUNC, 0644); if (o >= 0) { dup2(o, 1); dup2(o, 2); }
     char *argv[] = {"/system/bin/wpa_supplicant", "-iwlan0", "-Dnl80211", "-c/tmp/wpa.conf", 0};
