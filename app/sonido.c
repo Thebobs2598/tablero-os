@@ -11,6 +11,8 @@
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include <errno.h>
+#include <poll.h>
 #include <sound/asound.h>
 
 char sonido_diag[220] = "sin probar";
@@ -135,7 +137,7 @@ static void intervalo_libre(struct snd_pcm_hw_params *p) {
 static int pcm_fd = -1, tasa = 44100, canales = 2;
 static char pcm_nombre[24];
 static int pcm_probar(const char *a, const char *b, int rate, int ch) {
-  int fd = abrir(a, b, O_RDWR); if (fd < 0) return -1;
+  int fd = abrir(a, b, O_RDWR | O_NONBLOCK); if (fd < 0) return errno == ENOENT ? -1 : -(1000 + errno);
   struct snd_pcm_hw_params hw; intervalo_libre(&hw);
   mascara(&hw, SNDRV_PCM_HW_PARAM_ACCESS, SNDRV_PCM_ACCESS_RW_INTERLEAVED);
   mascara(&hw, SNDRV_PCM_HW_PARAM_FORMAT, SNDRV_PCM_FORMAT_S16_LE);
@@ -145,7 +147,7 @@ static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   intervalo(&hw, SNDRV_PCM_HW_PARAM_FRAME_BITS, 16 * ch);
   intervalo(&hw, SNDRV_PCM_HW_PARAM_RATE, rate);
   // primero refinar (el kernel ajusta periodo y buffer a lo que soporta) y luego fijar
-  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &hw) < 0) { close(fd); return -2; }
+  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &hw) < 0) { int e = errno; close(fd); return -(2000 + e); }
   struct snd_interval *ps = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
   struct snd_interval *pe = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
   unsigned want = 1024; if (want < ps->min) want = ps->min; if (want > ps->max) want = ps->max;
@@ -153,29 +155,31 @@ static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   unsigned np = 4; if (np < pe->min) np = pe->min; if (np > pe->max) np = pe->max;
   intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIODS, np);
   hw.rmask = ~0u;
-  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { close(fd); return -3; }
+  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { int e = errno; close(fd); return -(3000 + e); }
   struct snd_pcm_sw_params sw; memset(&sw, 0, sizeof sw);
   sw.tstamp_mode = SNDRV_PCM_TSTAMP_NONE; sw.period_step = 1; sw.avail_min = want;
   sw.start_threshold = want; sw.stop_threshold = want * np; sw.boundary = want * np;
   while (sw.boundary * 2 <= 0x7fffffffu - want * np) sw.boundary *= 2;
   ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw);
-  if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { close(fd); return -4; }
+  if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { int e = errno; close(fd); return -(4000 + e); }
   pcm_fd = fd; tasa = rate; canales = ch;
   return 0;
 }
+static char pcm_intentos[96];
 static int pcm_open(void) {
   if (pcm_fd >= 0) return 0;
-  int ultimo = -1;
+  int ultimo = -1; pcm_intentos[0] = 0;
   static const int rates[] = {44100, 48000}, chs[] = {2, 1};
-  int orden[9], no = 0; if (tarjeta >= 0) orden[no++] = tarjeta;
-  for (int c = 0; c < 8; c++) if (c != tarjeta) orden[no++] = c;
-  for (int o = 0; o < no; o++) {
-    int card = orden[o];
-    for (int dev = 0; dev < 4; dev++) for (int r = 0; r < 2; r++) for (int k = 0; k < 2; k++) {
+  int card = tarjeta >= 0 ? tarjeta : 0;   // solo la tarjeta del codec: las otras son del modem y no suenan
+  for (int dev = 0; dev < 4; dev++) {
+    int primero = 0;
+    for (int r = 0; r < 2; r++) for (int k = 0; k < 2; k++) {
       char a[48], b[48]; snprintf(a, sizeof a, "/dev/snd/pcmC%dD%dp", card, dev); snprintf(b, sizeof b, "/dev/pcmC%dD%dp", card, dev);
       int e = pcm_probar(a, b, rates[r], chs[k]);
       if (e == 0) { snprintf(pcm_nombre, sizeof pcm_nombre, "C%dD%d %dHz %dch", card, dev, rates[r], chs[k]); return 0; }
-      if (e != -1) ultimo = e;
+      if (e == -1) break;            // ese dispositivo no existe
+      if (!primero) { primero = e; char t[20]; snprintf(t, sizeof t, "D%d:%d ", dev, -e); strncat(pcm_intentos, t, sizeof pcm_intentos - strlen(pcm_intentos) - 1); }
+      ultimo = e;
     }
   }
   return ultimo;
@@ -188,9 +192,22 @@ int sonido_preparar(void) {
   int rs = c == 0 ? ruta_samsung() : -1, rc = c == 0 ? ruta_conocida() : -1;
   int p = pcm_open();
   snprintf(sonido_diag, sizeof sonido_diag, "tarjetas %s| usa %d: %d controles, xml %d, lista %d | pcm %s%s",
-           tarjetas, tarjeta, ctl_n, rs, rc, p == 0 ? "ok " : p == -1 ? "no existe" : p == -2 ? "refine" : p == -3 ? "params" : "prepare", p == 0 ? pcm_nombre : "");
+           tarjetas, tarjeta, ctl_n, rs, rc, p == 0 ? "ok " : p == -1 ? "no existe" : "fallo ", p == 0 ? pcm_nombre : pcm_intentos);
   preparado = p == 0 ? 0 : -1;
   return preparado;
+}
+
+// escribe n cuadros; si el dispositivo no avanza en 1 s, se rinde (no bloquea la alarma)
+static int escribir_pcm(short *d, int n) {
+  int hechos = 0, intentos = 0;
+  while (hechos < n) {
+    struct snd_xferi x = {0, d + hechos * canales, n - hechos};
+    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) == 0) { hechos += x.result; intentos = 0; continue; }
+    if (errno == EAGAIN) { struct pollfd p = {pcm_fd, POLLOUT, 0}; if (poll(&p, 1, 100) == 0 && ++intentos > 10) return -1; continue; }
+    if (errno == EPIPE) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE); continue; }   // se vacio el buffer: reanudar
+    return -1;
+  }
+  return 0;
 }
 
 // pitido de ms milisegundos a hz
@@ -201,8 +218,7 @@ int sonido_pitido(int hz, int ms) {
   while (total > 0) {
     int n = total > 1024 ? 1024 : total;
     for (int i = 0; i < n; i++) { short s = (short)(sin(fase) * 22000); if (canales == 2) { buf[2 * i] = buf[2 * i + 1] = s; } else buf[i] = s; fase += 2 * M_PI * hz / tasa; if (fase > 2 * M_PI) fase -= 2 * M_PI; }
-    struct snd_xferi x = {0, buf, n};
-    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) < 0) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE); return -1; }
+    if (escribir_pcm(buf, n) < 0) return -1;
     total -= n;
   }
   return 0;
@@ -210,5 +226,5 @@ int sonido_pitido(int hz, int ms) {
 void sonido_silencio(int ms) { // rellena con silencio para que la alarma suene "bip ... bip"
   if (pcm_fd < 0) { usleep(ms * 1000); return; }
   static short z[1024 * 2]; int total = tasa * ms / 1000;
-  while (total > 0) { int n = total > 1024 ? 1024 : total; struct snd_xferi x = {0, z, n}; if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) < 0) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE); usleep(ms * 1000); return; } total -= n; }
+  while (total > 0) { int n = total > 1024 ? 1024 : total; if (escribir_pcm(z, n) < 0) { usleep(ms * 1000); return; } total -= n; }
 }
