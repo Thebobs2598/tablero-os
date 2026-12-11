@@ -6,6 +6,7 @@ Uso: mkboot.py boot-original.img build/base certs.pem salida.tar
 """
 import gzip, struct, math, hashlib, tarfile, io, time, sys
 stock, init, certs, out = sys.argv[1:5]
+wpa = sys.argv[5] if len(sys.argv) > 5 else None
 ps = 2048; pg = lambda n: math.ceil(n / ps) * ps
 st = open(stock, 'rb').read()
 hdr = bytearray(st[:ps]); ks, rs, ss, dts = [struct.unpack('<I', hdr[o:o + 4])[0] for o in (8, 16, 24, 40)]
@@ -31,6 +32,8 @@ dirs = ['dev', 'proc', 'sys', 'tmp', 'lib', 'lib/modules', 'system', 'efs', 'dat
 ents = [(x, 0o40755, b'') for x in dirs]
 ents += [('init', 0o100755, open(init, 'rb').read()), ('lib/modules/sprdwl.ko', 0o100644, wifi),
          ('ssl/cert.pem', 0o100644, open(certs, 'rb').read())]
+if wpa:
+    ents += [('bin', 0o40755, b''), ('bin/wpa_supplicant', 0o100755, open(wpa, 'rb').read())]
 rd = gzip.compress(newc(ents), 9)
 struct.pack_into('<I', hdr, 16, len(rd))
 sha = hashlib.sha1()

@@ -209,7 +209,7 @@ static char mac[32];
 static void read_mac(void) { readfile("/sys/class/net/wlan0/address", mac, sizeof mac); }
 // ------------------------------------------------------------------ wpa_supplicant (el de Android)
 static int wpa_fd = -1;
-static pid_t wpa_pid; static int wpa_debug;
+static pid_t wpa_pid; static int wpa_debug, wpa_tries_global;
 static void start_wpa(void) {
   mkdir("/tmp/wpa", 0770);
   FILE *f = fopen("/tmp/wpa.conf", "w");
@@ -218,7 +218,11 @@ static void start_wpa(void) {
   if ((wpa_pid = fork()) == 0) {
     setsid();
     int o = open("/tmp/wpa.out", O_WRONLY | O_CREAT | O_TRUNC, 0644); if (o >= 0) { dup2(o, 1); dup2(o, 2); }
-    char *argv[] = {"/system/bin/wpa_supplicant", "-iwlan0", "-Dnl80211", "-c/tmp/wpa.conf", wpa_debug ? "-dd" : 0, 0};
+    // primero nuestro wpa_supplicant (compilado de hostap 2.9, sin Android); si falla varias veces, el de Samsung
+    int own = wpa_tries_global < 4 && access("/bin/wpa_supplicant", X_OK) == 0;
+    char *argv_own[] = {"/bin/wpa_supplicant", "-iwlan0", "-Dnl80211,wext", "-c/tmp/wpa.conf", wpa_debug ? "-d" : 0, 0};
+    char *argv_sam[] = {"/system/bin/wpa_supplicant", "-iwlan0", "-Dnl80211", "-c/tmp/wpa.conf", 0};
+    char **argv = own ? argv_own : argv_sam;
     char *envp[] = {"PATH=/system/bin", "LD_LIBRARY_PATH=/system/lib", "ANDROID_ROOT=/system", "ANDROID_DATA=/data", 0};
     execve(argv[0], argv, envp); _exit(127);
   }

@@ -14,7 +14,8 @@ Necesitas `pip install ziglang` y mbedTLS 2.28 (`git clone -b v2.28.8 https://gi
 ```sh
 MBEDTLS=ruta/a/mbedtls SECRETS=carpeta/con/secrets.h sh tools/build.sh
 sh tools/publicar.sh            # actualiza release/ con la app nueva
-python3 tools/mkboot.py boot-original.img build/base cacert.pem salida.tar   # solo para la base
+sh tools/wpa/build_wpa.sh     # wpa_supplicant propio (HOSTAP=... LIBNL=...)
+python3 tools/mkboot.py boot-original.img build/base cacert.pem salida.tar build/wpa_supplicant   # solo para la base
 ```
 
 `secrets.h` (datos del WiFi) y el `boot.img` original de Samsung **no** se guardan en este repositorio.

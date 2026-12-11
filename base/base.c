@@ -10,7 +10,7 @@
 
 #define REPO_HOST "raw.githubusercontent.com"
 #define REPO_PATH "/Thebobs2598/tablero-os/main/release/"
-#define BASE_VERSION "base-3"
+#define BASE_VERSION "base-4"
 
 static char upd_state[96] = "sin revisar", app_ver[32] = "", bad_ver[32] = "", prev_ver[32] = "";
 static pid_t app_pid; static double app_start; static int app_exited, wpa_exited, wpa_status;
@@ -133,7 +133,16 @@ int main(void) {
         if (stage == 3 && t - ts > 60) { addlog("sin conexion en 60 s, reintento"); wpa_exited = 1; }
       } else if (wpa_exited || t - ts > 20) {
         // wpa_supplicant se cerro o no responde: mostrar por que y reiniciarlo
-        char o[600]; o[0] = 0; readfile("/tmp/wpa.out", o, sizeof o);
+        // buscar en la salida de wpa_supplicant la ultima linea con un error
+        char o[600]; o[0] = 0; {
+          int fd = open("/tmp/wpa.out", O_RDONLY); static char big[16384]; int nb = 0;
+          if (fd >= 0) { nb = read(fd, big, sizeof big - 1); close(fd); } if (nb < 0) nb = 0; big[nb] = 0;
+          char *best = 0, *p = big;
+          while (p && *p) { char *e = strchr(p, '\n'); if (e) *e = 0;
+            if (strcasestr(p, "fail") || strcasestr(p, "could not") || strcasestr(p, "error") || strcasestr(p, "invalid") || strcasestr(p, "unknown")) best = p;
+            if (!e) break; p = e + 1; }
+          if (best) { snprintf(tmp, 64, "%.46s", best); addlog(tmp); if (strlen(best) > 46) { snprintf(tmp, 64, "%.46s", best + 46); addlog(tmp); } }
+        }
         if (wpa_exited) snprintf(tmp, 64, "wpa se cerro: %s %d (intento %d)", WIFSIGNALED(wpa_status) ? "senal" : "codigo",
                                  WIFSIGNALED(wpa_status) ? WTERMSIG(wpa_status) : WEXITSTATUS(wpa_status), wpa_tries + 1);
         else snprintf(tmp, 64, "wpa_supplicant no responde (intento %d)", wpa_tries + 1);
@@ -144,7 +153,7 @@ int main(void) {
         if (wpa_pid > 0) { kill(wpa_pid, SIGKILL); }
         if (wpa_fd >= 0) { close(wpa_fd); wpa_fd = -1; }
         unlink("/tmp/wpa/wlan0");
-        sleep(wpa_tries < 3 ? 3 : 10); ifup("wlan0"); wpa_exited = 0; wpa_tries++; wpa_debug = wpa_tries >= 2;
+        sleep(wpa_tries < 3 ? 3 : 10); ifup("wlan0"); wpa_exited = 0; wpa_tries++; wpa_tries_global = wpa_tries; wpa_debug = 0;
         start_wpa(); ts = now(); strcpy(st, "Conectando al WiFi");
       }
     }
