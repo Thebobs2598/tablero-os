@@ -1,1 +1,1 @@
-servidor=pendiente
+servidor=tablero-os-servidor.vercel.app
