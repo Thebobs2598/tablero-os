@@ -143,3 +143,5 @@ int touch_poll(int *x, int *y, int *down) {
   *x = cx; *y = cy; if (down) *down = isdown;
   return newtap;
 }
+
+int touch_fd(void) { return tfd; }

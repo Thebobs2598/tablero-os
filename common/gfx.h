@@ -14,3 +14,4 @@ void gfx_flip(void);
 // tactil: devuelve 1 si hubo toque nuevo y llena x,y en pixeles
 int touch_open(void);
 int touch_poll(int *x, int *y, int *down);
+int touch_fd(void);
