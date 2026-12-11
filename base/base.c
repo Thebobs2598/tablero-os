@@ -1,0 +1,163 @@
+// Tablero OS - BASE (PID 1). Se flashea una sola vez con Odin dentro del boot.img.
+// 1) prepara el hardware y conecta el WiFi
+// 2) pone la hora por internet
+// 3) descarga la app del tablero desde GitHub (release/manifest.txt) y la ejecuta
+// 4) cada 5 minutos revisa si hay una version nueva; si la nueva falla, vuelve a la anterior
+#include "hw.c"
+#include "../common/gfx.h"
+#include "../common/net.h"
+#include "mbedtls/sha256.h"
+
+#define REPO_HOST "raw.githubusercontent.com"
+#define REPO_PATH "/Thebobs2598/tablero-os/main/release/"
+#define BASE_VERSION "base-1"
+
+static char upd_state[96] = "sin revisar", app_ver[32] = "", bad_ver[32] = "", prev_ver[32] = "";
+static pid_t app_pid; static double app_start; static int app_exited;
+
+static void write_estado(const char *wifi_state) {
+  FILE *f = fopen("/tmp/estado.txt.new", "w"); if (!f) return;
+  fprintf(f, "base=%s\napp=%s\nwifi=%s\nssid=%s\nip=%s\nrouter=%s\nactualizacion=%s\n", BASE_VERSION, app_ver, wifi_state, WIFI_SSID, ipstr, gwstr, upd_state);
+  fclose(f); rename("/tmp/estado.txt.new", "/tmp/estado.txt");
+}
+
+static int sha_hex(const unsigned char *d, size_t n, char *out) {
+  unsigned char h[32]; mbedtls_sha256_ret(d, n, h, 0);
+  for (int i = 0; i < 32; i++) sprintf(out + 2 * i, "%02x", h[i]);
+  return 0;
+}
+
+static void start_app(const char *ver) {
+  char path[64]; snprintf(path, sizeof path, "/tmp/app-%s", ver);
+  pid_t p = fork();
+  if (p == 0) {
+    setsid();
+    int o = open("/tmp/app.out", O_WRONLY | O_CREAT | O_TRUNC, 0644); if (o >= 0) { dup2(o, 1); dup2(o, 2); }
+    char *argv[] = {path, 0};
+    char *envp[] = {"PATH=/bin", "TZ=UTC+5", "SSL_CERT_FILE=/etc/ssl/cert.pem", 0};
+    execve(path, argv, envp); _exit(127);
+  }
+  app_pid = p; app_exited = 0; app_start = now(); snprintf(app_ver, sizeof app_ver, "%s", ver);
+  klog("app %s iniciada pid %d", ver, p);
+}
+static void stop_app(void) {
+  if (app_pid <= 0) return;
+  kill(app_pid, SIGTERM);
+  for (int i = 0; i < 20; i++) { if (waitpid(app_pid, 0, WNOHANG) == app_pid) { app_pid = 0; return; } usleep(100000); }
+  kill(app_pid, SIGKILL); waitpid(app_pid, 0, 0); app_pid = 0;
+}
+
+// revisa manifest.txt: version=N / sha256=... / archivo=tablero-app
+static void check_update(void) {
+  unsigned char *b; size_t n; char err[96];
+  int code = https_get(REPO_HOST, REPO_PATH "manifest.txt", &b, &n, 4096, err, sizeof err);
+  if (code != 200) { if (code < 0) snprintf(upd_state, sizeof upd_state, "error: %.60s", err); else snprintf(upd_state, sizeof upd_state, "manifest HTTP %d", code); free(b); return; }
+  char ver[32] = "", sha[80] = "", file[64] = "tablero-app";
+  for (char *l = strtok((char *)b, "\n"); l; l = strtok(0, "\n")) {
+    sscanf(l, "version=%31s", ver); sscanf(l, "sha256=%79s", sha); sscanf(l, "archivo=%63s", file);
+  }
+  free(b);
+  if (!ver[0] || strlen(sha) != 64) { snprintf(upd_state, sizeof upd_state, "manifest invalido"); return; }
+  if (!strcmp(ver, app_ver)) { snprintf(upd_state, sizeof upd_state, "al dia (v%s)", ver); return; }
+  if (!strcmp(ver, bad_ver)) { snprintf(upd_state, sizeof upd_state, "v%s fallo, sigo con v%s", ver, app_ver); return; }
+  char p[160]; snprintf(p, sizeof p, REPO_PATH "%s", file);
+  code = https_get(REPO_HOST, p, &b, &n, 8 << 20, err, sizeof err);
+  if (code != 200) { if (code < 0) snprintf(upd_state, sizeof upd_state, "descarga: %.60s", err); else snprintf(upd_state, sizeof upd_state, "descarga HTTP %d", code); free(b); return; }
+  char got[65]; sha_hex(b, n, got);
+  if (strcmp(got, sha)) { snprintf(upd_state, sizeof upd_state, "v%s descarga corrupta", ver); free(b); return; }
+  char path[64]; snprintf(path, sizeof path, "/tmp/app-%s", ver);
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755); write(fd, b, n); close(fd); free(b);
+  // conservar solo la version actual como respaldo
+  if (prev_ver[0] && strcmp(prev_ver, app_ver)) { char old[64]; snprintf(old, sizeof old, "/tmp/app-%s", prev_ver); unlink(old); }
+  snprintf(prev_ver, sizeof prev_ver, "%s", app_ver);
+  stop_app(); start_app(ver);
+  snprintf(upd_state, sizeof upd_state, "actualizada a v%s", ver);
+}
+
+// pantalla propia de la base (cuando no hay app corriendo)
+static void draw_base(const char *st, double t0) {
+  gfx_clear(0, 0, 0);
+  text(20, 16, F_BIG, 80, 200, 255, "TABLERO OS");
+  text(20, 54, F_SML, 140, 140, 140, BASE_VERSION);
+  text(20, 84, F_SML, 255, 200, 60, st);
+  char line[128]; int y = 120;
+  if (ipstr[0]) { snprintf(line, sizeof line, "IP %s", ipstr); text(20, y, F_SML, 220, 220, 220, line); }
+  y += 24; snprintf(line, sizeof line, "Actualizacion: %.36s", upd_state); text(20, y, F_SML, 220, 220, 220, line);
+  y = H - 22 * NLOG - 50; text(20, y - 22, F_SML, 255, 200, 80, "Registro:");
+  for (int i = 0; i < nlog; i++) text(20, y + i * 22, F_SML, 170, 170, 170, logl[i]);
+  snprintf(line, sizeof line, "%lus", (unsigned long)(now() - t0)); text(20, H - 30, F_SML, 255, 255, 255, line);
+  gfx_flip();
+}
+
+int main(void) {
+  mkdir("/proc", 0755); mkdir("/sys", 0755); mkdir("/dev", 0755); mkdir("/tmp", 0755);
+  mount("proc", "/proc", "proc", 0, 0); mount("sysfs", "/sys", "sysfs", 0, 0);
+  mount("tmpfs", "/dev", "tmpfs", 0, "mode=0755"); mount("tmpfs", "/tmp", "tmpfs", 0, 0);
+  mkdir("/dev/input", 0755); mkdir("/dev/graphics", 0755); mkdir("/dev/log", 0755); mkdir("/dev/socket", 0755);
+  mknod("/dev/kmsg", S_IFCHR | 0600, makedev(1, 11)); mknod("/dev/null", S_IFCHR | 0666, makedev(1, 3));
+  mknod("/dev/urandom", S_IFCHR | 0666, makedev(1, 9)); mknod("/dev/random", S_IFCHR | 0666, makedev(1, 8));
+  populate_dev();
+  signal(SIGPIPE, SIG_IGN);
+  if (gfx_open() < 0) for (;;) sleep(60);
+  gfx_backlight(60);
+  double t0 = now();
+  draw_base("Buscando la memoria interna...", t0);
+
+  char err[128];
+  mkdir("/system", 0755); mkdir("/efs", 0755); mkdir("/productinfo", 0755); mkdir("/data", 0755);
+  int sys_ok = mount_ro("SYSTEM", "/system", err, sizeof err);
+  addlog(sys_ok ? "system montado (solo lectura)" : err);
+  if (!mount_ro("efs", "/efs", err, sizeof err)) addlog(err);
+  mount("tmpfs", "/data", "tmpfs", 0, 0); mkdir("/data/misc", 0755); mkdir("/data/misc/wifi", 0755);
+  populate_dev();
+
+  int stage = 0, calib_done = 0, warned = 0; double ts = t0, tupd = 0, tstat = 0; char st[96] = "Iniciando", tmp[4096];
+  if (sys_ok) { start_download(); stage = 1; strcpy(st, "Cargando firmware WiFi"); }
+  for (;;) {
+    poll_android_log(); read_dlout();
+    for (int i = 0; i < nlog; i++) if (strstr(logl[i], "end download calibration")) calib_done = 1;
+    double t = now();
+    if (stage == 1 && ((dl_finished && calib_done) || t - ts > 40)) {
+      int r = insmod("/lib/modules/sprdwl.ko", ""); snprintf(tmp, 64, "insmod sprdwl: %s", r ? strerror(-r) : "OK"); addlog(tmp);
+      stage = 2; ts = t; strcpy(st, "Esperando wlan0");
+    }
+    if (stage == 2) {
+      if (access("/sys/class/net/wlan0", F_OK) == 0) { sleep(1); read_mac(); ifup("wlan0"); start_wpa(); addlog("wpa_supplicant iniciado"); stage = 3; ts = t; strcpy(st, "Conectando al WiFi"); }
+      else if (t - ts > 15) { addlog("wlan0 no aparecio"); stage = 99; strcpy(st, "WiFi no disponible"); }
+    }
+    if (stage == 3 && t - ts > 2) {
+      if (wpa_cmd("STATUS", tmp, sizeof tmp) > 0) {
+        if (strstr(tmp, "wpa_state=COMPLETED")) { addlog("conectado al WiFi"); stage = 4; strcpy(st, "Pidiendo IP"); }
+      } else if (t - ts > 20 && !warned) { warned = 1; addlog("wpa_supplicant no responde"); }
+    }
+    if (stage == 4) {
+      int r = dhcp();
+      if (r == 0) { snprintf(tmp, 64, "IP %s", ipstr); addlog(tmp); stage = 5; strcpy(st, "Poniendo la hora"); }
+      else { snprintf(tmp, 64, "DHCP fallo (%d)", r); addlog(tmp); stage = 3; ts = t; }
+    }
+    if (stage == 5) {
+      if (net_sync_time() == 0) { addlog("hora sincronizada"); stage = 6; strcpy(st, "Buscando la app"); tupd = 0; }
+      else { addlog("no pude obtener la hora"); sleep(5); }
+    }
+    // supervisar la app
+    if (app_pid > 0) {
+      if (app_exited) { app_exited = 0;
+        app_pid = 0; double ran = t - app_start;
+        snprintf(tmp, 96, "app v%s termino tras %.0f s", app_ver, ran); addlog(tmp);
+        if (ran < 60 && prev_ver[0] && strcmp(prev_ver, app_ver)) {
+          snprintf(bad_ver, sizeof bad_ver, "%s", app_ver); addlog("vuelvo a la version anterior");
+          char v[32]; snprintf(v, sizeof v, "%s", prev_ver); start_app(v);
+        } else { sleep(3); char v[32]; snprintf(v, sizeof v, "%s", app_ver); if (v[0]) start_app(v); }
+      }
+    }
+    if (stage >= 6 && (tupd == 0 || t - tupd > 300)) { tupd = t; check_update(); addlog(upd_state); }
+    if (stage >= 6 && wpa_fd >= 0 && t - tstat > 30) { // si se cae el WiFi, volver a pedir IP al reconectar
+      tstat = t;
+      if (wpa_cmd("STATUS", tmp, sizeof tmp) > 0 && !strstr(tmp, "wpa_state=COMPLETED")) { addlog("WiFi desconectado"); stage = 3; ts = t; }
+    }
+    write_estado(stage >= 6 ? "conectado" : st);
+    if (app_pid <= 0) draw_base(st, t0);
+    usleep(app_pid > 0 ? 500000 : 200000);
+    pid_t w; while ((w = waitpid(-1, 0, WNOHANG)) > 0) if (w == app_pid) app_exited = 1;
+  }
+}
