@@ -13,7 +13,7 @@
 #include <unistd.h>
 #include <sound/asound.h>
 
-char sonido_diag[160] = "sin probar";
+char sonido_diag[220] = "sin probar";
 
 static int abrir(const char *a, const char *b, int fl) { int fd = open(a, fl); if (fd < 0) fd = open(b, fl); return fd; }
 
@@ -21,15 +21,31 @@ static int abrir(const char *a, const char *b, int fl) { int fd = open(a, fl); i
 static int ctl_fd = -1, ctl_n;
 static struct snd_ctl_elem_id *ctl_ids;
 
+static int tarjeta = -1;
+static char tarjetas[96];
 static int ctl_open(void) {
   if (ctl_fd >= 0) return 0;
-  ctl_fd = abrir("/dev/snd/controlC0", "/dev/controlC0", O_RDWR);
-  if (ctl_fd < 0) return -1;
+  int mejor = -1, mejor_n = -1; tarjetas[0] = 0;
+  for (int c = 0; c < 8; c++) {
+    char a[48], b[48]; snprintf(a, sizeof a, "/dev/snd/controlC%d", c); snprintf(b, sizeof b, "/dev/controlC%d", c);
+    int fd = abrir(a, b, O_RDWR); if (fd < 0) continue;
+    struct snd_ctl_elem_list l; memset(&l, 0, sizeof l);
+    struct snd_ctl_card_info ci; memset(&ci, 0, sizeof ci);
+    ioctl(fd, SNDRV_CTL_IOCTL_CARD_INFO, &ci);
+    int n = ioctl(fd, SNDRV_CTL_IOCTL_ELEM_LIST, &l) == 0 ? (int)l.count : -1;
+    char t[40]; snprintf(t, sizeof t, "%d:%.10s(%d) ", c, ci.id, n); strncat(tarjetas, t, sizeof tarjetas - strlen(tarjetas) - 1);
+    if (n > mejor_n) { mejor_n = n; mejor = c; }
+    close(fd);
+  }
+  if (mejor < 0) return -1;
+  tarjeta = mejor;
+  char a[48], b[48]; snprintf(a, sizeof a, "/dev/snd/controlC%d", mejor); snprintf(b, sizeof b, "/dev/controlC%d", mejor);
+  ctl_fd = abrir(a, b, O_RDWR);
   struct snd_ctl_elem_list l; memset(&l, 0, sizeof l);
   if (ioctl(ctl_fd, SNDRV_CTL_IOCTL_ELEM_LIST, &l) < 0) return -1;
-  ctl_n = l.count; ctl_ids = calloc(ctl_n, sizeof *ctl_ids);
+  ctl_n = l.count; ctl_ids = calloc(ctl_n ? ctl_n : 1, sizeof *ctl_ids);
   l.space = ctl_n; l.pids = ctl_ids;
-  if (ioctl(ctl_fd, SNDRV_CTL_IOCTL_ELEM_LIST, &l) < 0) return -1;
+  if (ctl_n && ioctl(ctl_fd, SNDRV_CTL_IOCTL_ELEM_LIST, &l) < 0) return -1;
   return 0;
 }
 
@@ -116,30 +132,53 @@ static void intervalo_libre(struct snd_pcm_hw_params *p) {
   p->rmask = ~0u; p->cmask = 0; p->info = ~0u;
 }
 
-static int pcm_fd = -1;
-#define TASA 44100
-static int pcm_open(void) {
-  if (pcm_fd >= 0) return 0;
-  pcm_fd = abrir("/dev/snd/pcmC0D0p", "/dev/pcmC0D0p", O_RDWR);
-  if (pcm_fd < 0) return -1;
+static int pcm_fd = -1, tasa = 44100, canales = 2;
+static char pcm_nombre[24];
+static int pcm_probar(const char *a, const char *b, int rate, int ch) {
+  int fd = abrir(a, b, O_RDWR); if (fd < 0) return -1;
   struct snd_pcm_hw_params hw; intervalo_libre(&hw);
   mascara(&hw, SNDRV_PCM_HW_PARAM_ACCESS, SNDRV_PCM_ACCESS_RW_INTERLEAVED);
   mascara(&hw, SNDRV_PCM_HW_PARAM_FORMAT, SNDRV_PCM_FORMAT_S16_LE);
   mascara(&hw, SNDRV_PCM_HW_PARAM_SUBFORMAT, SNDRV_PCM_SUBFORMAT_STD);
-  intervalo(&hw, SNDRV_PCM_HW_PARAM_CHANNELS, 2);
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_CHANNELS, ch);
   intervalo(&hw, SNDRV_PCM_HW_PARAM_SAMPLE_BITS, 16);
-  intervalo(&hw, SNDRV_PCM_HW_PARAM_FRAME_BITS, 32);
-  intervalo(&hw, SNDRV_PCM_HW_PARAM_RATE, TASA);
-  intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, 1024);
-  intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIODS, 4);
-  if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { close(pcm_fd); pcm_fd = -1; return -2; }
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_FRAME_BITS, 16 * ch);
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_RATE, rate);
+  // primero refinar (el kernel ajusta periodo y buffer a lo que soporta) y luego fijar
+  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &hw) < 0) { close(fd); return -2; }
+  struct snd_interval *ps = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
+  struct snd_interval *pe = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
+  unsigned want = 1024; if (want < ps->min) want = ps->min; if (want > ps->max) want = ps->max;
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, want);
+  unsigned np = 4; if (np < pe->min) np = pe->min; if (np > pe->max) np = pe->max;
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIODS, np);
+  hw.rmask = ~0u;
+  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { close(fd); return -3; }
   struct snd_pcm_sw_params sw; memset(&sw, 0, sizeof sw);
-  sw.tstamp_mode = SNDRV_PCM_TSTAMP_NONE; sw.period_step = 1; sw.avail_min = 1024;
-  sw.start_threshold = 1024; sw.stop_threshold = 4096; sw.boundary = 4096;
-  while (sw.boundary * 2 <= 0x7fffffffu - 4096) sw.boundary *= 2;
-  ioctl(pcm_fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw);
-  if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { close(pcm_fd); pcm_fd = -1; return -3; }
+  sw.tstamp_mode = SNDRV_PCM_TSTAMP_NONE; sw.period_step = 1; sw.avail_min = want;
+  sw.start_threshold = want; sw.stop_threshold = want * np; sw.boundary = want * np;
+  while (sw.boundary * 2 <= 0x7fffffffu - want * np) sw.boundary *= 2;
+  ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw);
+  if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { close(fd); return -4; }
+  pcm_fd = fd; tasa = rate; canales = ch;
   return 0;
+}
+static int pcm_open(void) {
+  if (pcm_fd >= 0) return 0;
+  int ultimo = -1;
+  static const int rates[] = {44100, 48000}, chs[] = {2, 1};
+  int orden[9], no = 0; if (tarjeta >= 0) orden[no++] = tarjeta;
+  for (int c = 0; c < 8; c++) if (c != tarjeta) orden[no++] = c;
+  for (int o = 0; o < no; o++) {
+    int card = orden[o];
+    for (int dev = 0; dev < 4; dev++) for (int r = 0; r < 2; r++) for (int k = 0; k < 2; k++) {
+      char a[48], b[48]; snprintf(a, sizeof a, "/dev/snd/pcmC%dD%dp", card, dev); snprintf(b, sizeof b, "/dev/pcmC%dD%dp", card, dev);
+      int e = pcm_probar(a, b, rates[r], chs[k]);
+      if (e == 0) { snprintf(pcm_nombre, sizeof pcm_nombre, "C%dD%d %dHz %dch", card, dev, rates[r], chs[k]); return 0; }
+      if (e != -1) ultimo = e;
+    }
+  }
+  return ultimo;
 }
 
 static int preparado = -1;
@@ -148,8 +187,8 @@ int sonido_preparar(void) {
   int c = ctl_open();
   int rs = c == 0 ? ruta_samsung() : -1, rc = c == 0 ? ruta_conocida() : -1;
   int p = pcm_open();
-  snprintf(sonido_diag, sizeof sonido_diag, "mezclador %s (%d controles, xml %d, lista %d) pcm %s",
-           c == 0 ? "ok" : "no", ctl_n, rs, rc, p == 0 ? "ok" : p == -1 ? "no existe" : p == -2 ? "params" : "prepare");
+  snprintf(sonido_diag, sizeof sonido_diag, "tarjetas %s| usa %d: %d controles, xml %d, lista %d | pcm %s%s",
+           tarjetas, tarjeta, ctl_n, rs, rc, p == 0 ? "ok " : p == -1 ? "no existe" : p == -2 ? "refine" : p == -3 ? "params" : "prepare", p == 0 ? pcm_nombre : "");
   preparado = p == 0 ? 0 : -1;
   return preparado;
 }
@@ -158,10 +197,10 @@ int sonido_preparar(void) {
 int sonido_pitido(int hz, int ms) {
   if (pcm_fd < 0) return -1;
   static short buf[1024 * 2]; static double fase;
-  int total = TASA * ms / 1000;
+  int total = tasa * ms / 1000;
   while (total > 0) {
     int n = total > 1024 ? 1024 : total;
-    for (int i = 0; i < n; i++) { short s = (short)(sin(fase) * 22000); buf[2 * i] = buf[2 * i + 1] = s; fase += 2 * M_PI * hz / TASA; if (fase > 2 * M_PI) fase -= 2 * M_PI; }
+    for (int i = 0; i < n; i++) { short s = (short)(sin(fase) * 22000); if (canales == 2) { buf[2 * i] = buf[2 * i + 1] = s; } else buf[i] = s; fase += 2 * M_PI * hz / tasa; if (fase > 2 * M_PI) fase -= 2 * M_PI; }
     struct snd_xferi x = {0, buf, n};
     if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) < 0) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE); return -1; }
     total -= n;
@@ -170,6 +209,6 @@ int sonido_pitido(int hz, int ms) {
 }
 void sonido_silencio(int ms) { // rellena con silencio para que la alarma suene "bip ... bip"
   if (pcm_fd < 0) { usleep(ms * 1000); return; }
-  static short z[1024 * 2]; int total = TASA * ms / 1000;
+  static short z[1024 * 2]; int total = tasa * ms / 1000;
   while (total > 0) { int n = total > 1024 ? 1024 : total; struct snd_xferi x = {0, z, n}; if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) < 0) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE); usleep(ms * 1000); return; } total -= n; }
 }
