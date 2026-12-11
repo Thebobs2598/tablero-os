@@ -11,7 +11,7 @@
 #include "../common/gfx.h"
 #include "../common/net.h"
 
-#define APP_VERSION "2"
+#define APP_VERSION "3"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -149,10 +149,10 @@ int main(void) {
       else if (!strcmp(f[2], "ERROR")) { et = "Error"; r = 239; g = 83; b = 80; }
       else if (!strcmp(f[2], "CANCELED")) et = "Cancelado";
       for (int j = -6; j <= 6; j++) for (int i = -6; i <= 6; i++) if (i * i + j * j <= 36) px(30 + ox + i, y + 12 + j, r, g, b);
-      snprintf(l1, sizeof l1, "%s%s", f[1], strcmp(f[3], "prod") ? "" : " · prod"); recortar(l1, 26);
+      snprintf(l1, sizeof l1, "%s", f[1]); recortar(l1, 28);
       text(46 + ox, y + 2, F_SML, 255, 255, 255, l1);
       hace(atoi(f[4]) + edad, h, sizeof h);
-      snprintf(l2, sizeof l2, "%s", et); int xr = W - 24 + ox; text(xr - text_w(F_SML, l2), y + 2, F_SML, r, g, b, l2);
+      snprintf(l2, sizeof l2, "%s%s", strcmp(f[3], "prod") ? "" : "prod · ", et); int xr = W - 24 + ox; text(xr - text_w(F_SML, l2), y + 2, F_SML, r, g, b, l2);
       snprintf(l1, sizeof l1, "%s · %s", h, f[5][0] ? f[5] : f[6]); recortar(l1, 42);
       text(46 + ox, y + 24, F_SML, 130, 130, 130, l1);
       y += 54;
