@@ -14,8 +14,11 @@
 #include "../common/net.h"
 #include "equipo.h"
 #include "sonido.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include "mbedtls/sha256.h"
 
-#define APP_VERSION "5"
+#define APP_VERSION "6"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -35,6 +38,38 @@ static void leer_estado(const char *clave, char *out, int n) {
     snprintf(out, n, "%s", l + k + 1); char *z = strchr(out, '\n'); if (z) *z = 0; break;
   }
   fclose(f);
+}
+
+
+// ------------------------------------------------------------ actualizacion pedida a mano (pantalla "Más")
+enum { ACT_NADA, ACT_REVISANDO, ACT_DESCARGANDO, ACT_VERIFICANDO, ACT_INSTALAR, ACT_AL_DIA, ACT_ERROR };
+static volatile int pedir_act, act_fase;
+static char act_msg[96], act_nueva[32], act_ruta[64];
+static void actualizar_ahora(void) {
+  unsigned char *b; size_t n; char err[96], ruta[160];
+  act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub...");
+  snprintf(ruta, sizeof ruta, "/Thebobs2598/tablero-os/main/release/manifest.txt?t=%ld", (long)time(0));
+  int code = https_get(REPO_HOST, ruta, &b, &n, 4096, err, sizeof err);
+  if (code != 200) { act_fase = ACT_ERROR; if (code < 0) snprintf(act_msg, sizeof act_msg, "Error: %.70s", err); else snprintf(act_msg, sizeof act_msg, "GitHub respondió %d", code); free(b); return; }
+  char ver[32] = "", sha[80] = "", archivo[64] = "tablero-app";
+  for (char *l = strtok((char *)b, "\n"); l; l = strtok(0, "\n")) { sscanf(l, "version=%31s", ver); sscanf(l, "sha256=%79s", sha); sscanf(l, "archivo=%63s", archivo); }
+  free(b);
+  if (!ver[0] || strlen(sha) != 64) { act_fase = ACT_ERROR; snprintf(act_msg, sizeof act_msg, "El manifiesto está incompleto"); return; }
+  if (!strcmp(ver, APP_VERSION)) { act_fase = ACT_AL_DIA; snprintf(act_msg, sizeof act_msg, "Ya tienes la última versión (v%s)", ver); return; }
+  snprintf(act_nueva, sizeof act_nueva, "%s", ver);
+  act_fase = ACT_DESCARGANDO; snprintf(act_msg, sizeof act_msg, "Descargando la versión %s...", ver);
+  snprintf(ruta, sizeof ruta, "/Thebobs2598/tablero-os/main/release/%s?t=%ld", archivo, (long)time(0));
+  code = https_get(REPO_HOST, ruta, &b, &n, 8 << 20, err, sizeof err);
+  if (code != 200) { act_fase = ACT_ERROR; if (code < 0) snprintf(act_msg, sizeof act_msg, "Descarga: %.70s", err); else snprintf(act_msg, sizeof act_msg, "Descarga: GitHub respondió %d", code); free(b); return; }
+  act_fase = ACT_VERIFICANDO; snprintf(act_msg, sizeof act_msg, "Verificando la descarga...");
+  unsigned char hsh[32]; char hex[65]; mbedtls_sha256_ret(b, n, hsh, 0);
+  for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", hsh[i]);
+  if (strcmp(hex, sha)) { act_fase = ACT_ERROR; snprintf(act_msg, sizeof act_msg, "La descarga llegó dañada, intenta de nuevo"); free(b); return; }
+  snprintf(act_ruta, sizeof act_ruta, "/tmp/app-%s", ver);
+  int fd = open(act_ruta, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+  if (fd < 0 || write(fd, b, n) != (ssize_t)n) { act_fase = ACT_ERROR; snprintf(act_msg, sizeof act_msg, "No pude guardar la versión nueva"); if (fd >= 0) close(fd); free(b); return; }
+  close(fd); free(b);
+  act_fase = ACT_INSTALAR; snprintf(act_msg, sizeof act_msg, "Instalando la versión %s...", ver);
 }
 
 static void *hilo_red(void *arg) {
@@ -63,7 +98,7 @@ static void *hilo_red(void *arg) {
       free(b);
     }
     if (msg[0]) { pthread_mutex_lock(&mx); snprintf(aviso, sizeof aviso, "%s", msg); pthread_mutex_unlock(&mx); }
-    for (int i = 0; i < 20 && !salir; i++) sleep(1);   // cada 20 s
+    for (int i = 0; i < 20 && !salir; i++) { if (pedir_act) { pedir_act = 0; actualizar_ahora(); } sleep(1); }   // cada 20 s
   }
   return 0;
 }
@@ -144,7 +179,12 @@ int main(void) {
   int autos[] = {60, 120, 300, 900, 0}, ai = 1;           // apagar pantalla tras... (0 = nunca)
   const char *autos_t[] = {"Auto 1 min", "Auto 2 min", "Auto 5 min", "Auto 15 min", "Siempre"};
   int bloqueado = 0; time_t actividad = time(0), alarma_desde = 0, ultimo_dibujo = 0; time_t datos_vistos = 0;
-  Caja b_brillo = {12, H - 62, 108, 50}, b_bloq = {128, H - 62, 108, 50}, b_auto = {244, H - 62, 120, 50}, b_prueba = {372, H - 62, 96, 50};
+  Caja b_brillo = {12, H - 62, 108, 50}, b_bloq = {128, H - 62, 108, 50}, b_auto = {244, H - 62, 120, 50}, b_mas = {372, H - 62, 96, 50};
+  Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, (W - 50) / 2, 60}, b_volver = {30 + (W - 50) / 2, H - 150, (W - 50) / 2, 60};
+  int pantalla_mas = 0;
+#ifdef SIM
+  if (getenv("SIM_MAS")) { pantalla_mas = 1; act_fase = ACT_DESCARGANDO; net_total = 830000; net_recibido = 412000; snprintf(act_msg, sizeof act_msg, "Descargando la versión 7..."); }
+#endif
 
   while (!salir) {
     time_t now = time(0);
@@ -156,11 +196,17 @@ int main(void) {
       else if (alarma_on) { alarma_on = 0; toque = 0; }                                                  // luego silenciar
       else if (tecla == KEY_POWER) { bloqueado = 1; }
     }
+    if (toque && !bloqueado && pantalla_mas) {
+      if (dentro(b_buscar, tx, ty) && act_fase != ACT_REVISANDO && act_fase != ACT_DESCARGANDO && act_fase != ACT_VERIFICANDO) { act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub..."); pedir_act = 1; }
+      else if (dentro(b_probar, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
+      else if (dentro(b_volver, tx, ty)) pantalla_mas = 0;
+      toque = 0;
+    }
     if (toque && !bloqueado) {
       if (dentro(b_brillo, tx, ty)) { bi = (bi + 1) % 3; gfx_backlight(brillos[bi]); }
       else if (dentro(b_bloq, tx, ty)) bloqueado = 1;
       else if (dentro(b_auto, tx, ty)) ai = (ai + 1) % 5;
-      else if (dentro(b_prueba, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
+      else if (dentro(b_mas, tx, ty)) pantalla_mas = 1;
     }
 
     // ---------------- revisar si Claude te necesita o fallo un despliegue (cuando llegan datos nuevos)
@@ -195,6 +241,13 @@ int main(void) {
     }
     if (alarma_on && alarma_fuerte && now - alarma_desde > 180) alarma_on = 0;   // como maximo 3 minutos
 
+    if (act_fase == ACT_INSTALAR) {
+      gfx_clear(0, 0, 0); text(20, H / 2 - 20, F_BIG, 255, 255, 255, "Instalando..."); gfx_flip();
+      alarma_on = 0; usleep(300000); ahorro(0);
+      extern char **environ; char *argv[] = {act_ruta, 0};
+      execve(act_ruta, argv, environ);
+      act_fase = ACT_ERROR; snprintf(act_msg, sizeof act_msg, "No pude iniciar la versión nueva");
+    }
     // ---------------- bloqueo automatico
     if (!bloqueado && !alarma_on && autos[ai] && now - actividad > autos[ai]) bloqueado = 1;
     static int estaba_bloqueado;
@@ -232,6 +285,37 @@ int main(void) {
       gfx_flip(); esperar_entrada(100, touch_fd()); continue;
     }
 
+
+    if (pantalla_mas) {   // ---- pantalla de sistema y actualizaciones
+      char v[96], w[64], ip[32], updb[96], base[32]; int carg, bat = bateria(&carg);
+      leer_estado("wifi", w, sizeof w); leer_estado("ip", ip, sizeof ip); leer_estado("actualizacion", updb, sizeof updb); leer_estado("base", base, sizeof base);
+      text(20, 20, F_BIG, 80, 200, 255, "Sistema");
+      int yy = 70;
+      snprintf(v, sizeof v, "App v%s · Base %s", APP_VERSION, base); text(20, yy, F_SML, 230, 230, 230, v); yy += 26;
+      snprintf(v, sizeof v, "WiFi %s · IP %s", w, ip); recortar(v, 44); text(20, yy, F_SML, 230, 230, 230, v); yy += 26;
+      if (bat >= 0) { snprintf(v, sizeof v, "Batería %d%%%s", bat, carg ? " (cargando)" : ""); text(20, yy, F_SML, 230, 230, 230, v); } yy += 26;
+      snprintf(v, sizeof v, "Servidor: %s", av[0] ? av : dt ? "conectado" : "esperando..."); recortar(v, 44); text(20, yy, F_SML, 230, 230, 230, v); yy += 40;
+      text(20, yy, F_SML, 255, 200, 80, "ACTUALIZACIÓN AUTOMÁTICA (cada 5 min)"); yy += 24;
+      snprintf(v, sizeof v, "Último resultado: %s", updb); recortar(v, 44); text(20, yy, F_SML, 180, 180, 180, v); yy += 40;
+      text(20, yy, F_SML, 255, 200, 80, "ACTUALIZAR AHORA"); yy += 24;
+      boton(b_buscar, act_fase == ACT_REVISANDO || act_fase == ACT_DESCARGANDO || act_fase == ACT_VERIFICANDO ? "Trabajando..." : "Buscar actualización", 0);
+      int py = b_buscar.y + 76;
+      if (act_fase != ACT_NADA) {
+        int ok = act_fase == ACT_AL_DIA, mal = act_fase == ACT_ERROR;
+        snprintf(v, sizeof v, "%s", act_msg); recortar(v, 44);
+        text(20, py, F_SML, mal ? 239 : ok ? 102 : 255, mal ? 83 : ok ? 187 : 255, mal ? 80 : ok ? 106 : 255, v);
+        // barra de progreso: revisar 10%, descargar 10-90%, verificar 95%
+        int pct = act_fase == ACT_REVISANDO ? 5 : act_fase == ACT_DESCARGANDO ? 10 + (net_total ? (int)(80.0 * net_recibido / net_total) : 0)
+                : act_fase == ACT_VERIFICANDO ? 95 : act_fase == ACT_INSTALAR || ok ? 100 : 0;
+        rect(20, py + 30, W - 40, 16, 30, 30, 36);
+        if (!mal) rect(20, py + 30, (W - 40) * pct / 100, 16, 66, 165, 245);
+        if (act_fase == ACT_DESCARGANDO && net_total) { snprintf(v, sizeof v, "%d de %d KB", (int)(net_recibido / 1024), (int)(net_total / 1024)); text(20, py + 54, F_SML, 150, 150, 150, v); }
+      }
+      text(20, H - 210, F_SML, 140, 140, 140, "Sonido:");
+      snprintf(v, sizeof v, "%.44s", sonido_diag); text(20, H - 186, F_SML, 140, 140, 140, v);
+      boton(b_probar, "Probar alarma", 0); boton(b_volver, "Volver", 0);
+      gfx_flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
+    }
     snprintf(hora, sizeof hora, "%02d:%02d", tm.tm_hour, tm.tm_min);
     text((W - text_w(F_HUGE, hora)) / 2 + ox, 6 + oy, F_HUGE, 255, 255, 255, hora);
     snprintf(fecha, sizeof fecha, "%s %d de %s", dias[tm.tm_wday], tm.tm_mday, meses[tm.tm_mon]);
@@ -300,7 +384,7 @@ int main(void) {
     boton(b_brillo, bi == 0 ? "Brillo 60" : bi == 1 ? "Brillo 25" : "Brillo 100", 0);
     boton(b_bloq, "Bloquear", 0);
     boton(b_auto, autos_t[ai], 0);
-    boton(b_prueba, "Probar", 0);
+    boton(b_mas, "Más", 0);
     gfx_flip();
     esperar_entrada(100, touch_fd());
   }

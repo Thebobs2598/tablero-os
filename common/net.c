@@ -46,6 +46,7 @@ int net_sync_time(void) {
   return -1;
 }
 
+volatile size_t net_recibido, net_total;   // progreso de la descarga en curso
 static mbedtls_x509_crt cacert; static int ca_loaded;
 static mbedtls_entropy_context entropy; static mbedtls_ctr_drbg_context drbg; static int rng_ok;
 
@@ -84,6 +85,7 @@ static int https_req(const char *method, const char *host, const char *path, con
   if (data && dlen && mbedtls_ssl_write(&ssl, data, dlen) < 0) { snprintf(err, errlen, "error al enviar"); goto out; }
 
   size_t cap = 65536, n = 0; unsigned char *buf = malloc(cap);
+  net_recibido = 0; net_total = 0;
   for (;;) {
     if (n + 16384 > cap) { if (cap >= max + 16384) { snprintf(err, errlen, "respuesta muy grande"); free(buf); goto out; } cap *= 2; buf = realloc(buf, cap); }
     ret = mbedtls_ssl_read(&ssl, buf + n, cap - n - 1);
@@ -91,6 +93,9 @@ static int https_req(const char *method, const char *host, const char *path, con
     if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || ret == 0) break;
     if (ret < 0) { if (n == 0) { snprintf(err, errlen, "error leyendo"); free(buf); goto out; } break; }
     n += ret;
+    if (!net_total) { buf[n] = 0; char *cl = strcasestr((char *)buf, "\r\nContent-Length:"); char *he = strstr((char *)buf, "\r\n\r\n");
+      if (cl && he && cl < he) net_total = strtoul(cl + 17, 0, 10) + (he + 4 - (char *)buf); }
+    net_recibido = n;
   }
   buf[n] = 0;
   unsigned char *hdr_end = (unsigned char *)strstr((char *)buf, "\r\n\r\n");
