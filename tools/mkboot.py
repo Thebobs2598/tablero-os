@@ -27,10 +27,10 @@ def newc(entries):
         h = '070701' + ''.join('%08X' % v for v in [ino, mode, 0, 0, 1, int(time.time()), len(data), 0, 0, 0, 0, len(nb), 0])
         o += h.encode() + nb; o += b'\0' * ((-len(o)) % 4); o += data; o += b'\0' * ((-len(o)) % 4); ino += 1
     return o
-dirs = ['dev', 'proc', 'sys', 'tmp', 'lib', 'lib/modules', 'system', 'efs', 'data', 'productinfo', 'etc', 'etc/ssl', 'bin']
+dirs = ['dev', 'proc', 'sys', 'tmp', 'lib', 'lib/modules', 'system', 'efs', 'data', 'productinfo', 'ssl']
 ents = [(x, 0o40755, b'') for x in dirs]
 ents += [('init', 0o100755, open(init, 'rb').read()), ('lib/modules/sprdwl.ko', 0o100644, wifi),
-         ('etc/ssl/cert.pem', 0o100644, open(certs, 'rb').read())]
+         ('ssl/cert.pem', 0o100644, open(certs, 'rb').read())]
 rd = gzip.compress(newc(ents), 9)
 struct.pack_into('<I', hdr, 16, len(rd))
 sha = hashlib.sha1()

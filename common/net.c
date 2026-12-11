@@ -57,7 +57,7 @@ static int https_req(const char *method, const char *host, const char *path, con
     if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, (const unsigned char *)"tablero", 7)) { snprintf(err, errlen, "sin entropia"); return -1; }
     rng_ok = 1;
   }
-  if (!ca_loaded) { mbedtls_x509_crt_init(&cacert); if (mbedtls_x509_crt_parse_file(&cacert, "/etc/ssl/cert.pem") < 0) { snprintf(err, errlen, "sin certificados"); return -1; } ca_loaded = 1; }
+  if (!ca_loaded) { mbedtls_x509_crt_init(&cacert); if (mbedtls_x509_crt_parse_file(&cacert, "/ssl/cert.pem") < 0) { snprintf(err, errlen, "sin certificados"); return -1; } ca_loaded = 1; }
 
   mbedtls_net_context net; mbedtls_ssl_context ssl; mbedtls_ssl_config conf; int ret, code = -1;
   mbedtls_net_init(&net); mbedtls_ssl_init(&ssl); mbedtls_ssl_config_init(&conf);

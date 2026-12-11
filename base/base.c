@@ -10,10 +10,10 @@
 
 #define REPO_HOST "raw.githubusercontent.com"
 #define REPO_PATH "/Thebobs2598/tablero-os/main/release/"
-#define BASE_VERSION "base-2"
+#define BASE_VERSION "base-3"
 
 static char upd_state[96] = "sin revisar", app_ver[32] = "", bad_ver[32] = "", prev_ver[32] = "";
-static pid_t app_pid; static double app_start; static int app_exited, wpa_exited;
+static pid_t app_pid; static double app_start; static int app_exited, wpa_exited, wpa_status;
 
 static void write_estado(const char *wifi_state) {
   FILE *f = fopen("/tmp/estado.txt.new", "w"); if (!f) return;
@@ -34,7 +34,7 @@ static void start_app(const char *ver) {
     setsid();
     int o = open("/tmp/app.out", O_WRONLY | O_CREAT | O_TRUNC, 0644); if (o >= 0) { dup2(o, 1); dup2(o, 2); }
     char *argv[] = {path, 0};
-    char *envp[] = {"PATH=/bin", "TZ=UTC+5", "SSL_CERT_FILE=/etc/ssl/cert.pem", 0};
+    char *envp[] = {"PATH=/bin", "TZ=UTC+5", "SSL_CERT_FILE=/ssl/cert.pem", 0};
     execve(path, argv, envp); _exit(127);
   }
   app_pid = p; app_exited = 0; app_start = now(); snprintf(app_ver, sizeof app_ver, "%s", ver);
@@ -96,6 +96,7 @@ int main(void) {
   mkdir("/dev/input", 0755); mkdir("/dev/graphics", 0755); mkdir("/dev/log", 0755); mkdir("/dev/socket", 0755);
   mknod("/dev/kmsg", S_IFCHR | 0600, makedev(1, 11)); mknod("/dev/null", S_IFCHR | 0666, makedev(1, 3));
   mknod("/dev/urandom", S_IFCHR | 0666, makedev(1, 9)); mknod("/dev/random", S_IFCHR | 0666, makedev(1, 8));
+  { int n = open("/dev/null", O_RDWR); while (n >= 0 && n < 2) n = dup(n); }  // fds 0,1,2 validos
   populate_dev();
   signal(SIGPIPE, SIG_IGN);
   if (gfx_open() < 0) for (;;) sleep(60);
@@ -133,14 +134,17 @@ int main(void) {
       } else if (wpa_exited || t - ts > 20) {
         // wpa_supplicant se cerro o no responde: mostrar por que y reiniciarlo
         char o[600]; o[0] = 0; readfile("/tmp/wpa.out", o, sizeof o);
-        snprintf(tmp, 64, "wpa_supplicant %s (intento %d)", wpa_exited ? "se cerro" : "no responde", wpa_tries + 1); addlog(tmp);
+        if (wpa_exited) snprintf(tmp, 64, "wpa se cerro: %s %d (intento %d)", WIFSIGNALED(wpa_status) ? "senal" : "codigo",
+                                 WIFSIGNALED(wpa_status) ? WTERMSIG(wpa_status) : WEXITSTATUS(wpa_status), wpa_tries + 1);
+        else snprintf(tmp, 64, "wpa_supplicant no responde (intento %d)", wpa_tries + 1);
+        addlog(tmp);
         char *l = o + strlen(o); int k = 0; while (l > o && k < 2) { l--; if (*l == '\n') { k++; if (k < 2) *l = 0; } }
         if (*l == '\n') l++;
         if (l[0]) { char a[48]; snprintf(a, sizeof a, "%.46s", l); addlog(a); }
         if (wpa_pid > 0) { kill(wpa_pid, SIGKILL); }
         if (wpa_fd >= 0) { close(wpa_fd); wpa_fd = -1; }
         unlink("/tmp/wpa/wlan0");
-        sleep(2); ifup("wlan0"); wpa_exited = 0; wpa_tries++;
+        sleep(wpa_tries < 3 ? 3 : 10); ifup("wlan0"); wpa_exited = 0; wpa_tries++; wpa_debug = wpa_tries >= 2;
         start_wpa(); ts = now(); strcpy(st, "Conectando al WiFi");
       }
     }
@@ -173,6 +177,6 @@ int main(void) {
     write_estado(stage >= 6 ? "conectado" : st);
     if (app_pid <= 0) draw_base(st, t0);
     usleep(app_pid > 0 ? 500000 : 200000);
-    pid_t w; while ((w = waitpid(-1, 0, WNOHANG)) > 0) { if (w == app_pid) app_exited = 1; if (w == wpa_pid) { wpa_exited = 1; wpa_pid = 0; } }
+    pid_t w; int wst; while ((w = waitpid(-1, &wst, WNOHANG)) > 0) { if (w == app_pid) app_exited = 1; if (w == wpa_pid) { wpa_exited = 1; wpa_pid = 0; wpa_status = wst; } }
   }
 }

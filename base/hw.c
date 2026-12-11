@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 // Hardware del J1 Ace: dispositivos, particiones (solo lectura), firmware WiFi, wpa_supplicant y DHCP.
 #include <dirent.h>
 #include <errno.h>
@@ -9,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -174,7 +176,7 @@ static void poll_android_log(void) {
     if (strstr(msg, "download finished")) dl_finished = 1;
     char line[200]; snprintf(line, sizeof line, "%.8s: %s", tag, msg);
     for (char *c = line; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
-    if (strncmp(tag, "DOWNLOAD", 8) == 0 || strstr(tag, "wcn") || strstr(tag, "WCN")) addlog(line);
+    if (strncmp(tag, "DOWNLOAD", 8) == 0 || strstr(tag, "wcn") || strstr(tag, "WCN") || strcasestr(tag, "wpa") || strcasestr(tag, "linker") || strcasestr(tag, "DEBUG")) addlog(line);
   }
 }
 static char dlout[2048];
@@ -207,7 +209,7 @@ static char mac[32];
 static void read_mac(void) { readfile("/sys/class/net/wlan0/address", mac, sizeof mac); }
 // ------------------------------------------------------------------ wpa_supplicant (el de Android)
 static int wpa_fd = -1;
-static pid_t wpa_pid;
+static pid_t wpa_pid; static int wpa_debug;
 static void start_wpa(void) {
   mkdir("/tmp/wpa", 0770);
   FILE *f = fopen("/tmp/wpa.conf", "w");
@@ -216,7 +218,7 @@ static void start_wpa(void) {
   if ((wpa_pid = fork()) == 0) {
     setsid();
     int o = open("/tmp/wpa.out", O_WRONLY | O_CREAT | O_TRUNC, 0644); if (o >= 0) { dup2(o, 1); dup2(o, 2); }
-    char *argv[] = {"/system/bin/wpa_supplicant", "-iwlan0", "-Dnl80211", "-c/tmp/wpa.conf", 0};
+    char *argv[] = {"/system/bin/wpa_supplicant", "-iwlan0", "-Dnl80211", "-c/tmp/wpa.conf", wpa_debug ? "-dd" : 0, 0};
     char *envp[] = {"PATH=/system/bin", "LD_LIBRARY_PATH=/system/lib", "ANDROID_ROOT=/system", "ANDROID_DATA=/data", 0};
     execve(argv[0], argv, envp); _exit(127);
   }
