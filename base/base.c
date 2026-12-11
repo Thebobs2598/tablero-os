@@ -10,7 +10,7 @@
 
 #define REPO_HOST "raw.githubusercontent.com"
 #define REPO_PATH "/Thebobs2598/tablero-os/main/release/"
-#define BASE_VERSION "base-4"
+#define BASE_VERSION "base-5"
 
 static char upd_state[96] = "sin revisar", app_ver[32] = "", bad_ver[32] = "", prev_ver[32] = "";
 static pid_t app_pid; static double app_start; static int app_exited, wpa_exited, wpa_status;
@@ -34,7 +34,10 @@ static void start_app(const char *ver) {
     setsid();
     int o = open("/tmp/app.out", O_WRONLY | O_CREAT | O_TRUNC, 0644); if (o >= 0) { dup2(o, 1); dup2(o, 2); }
     char *argv[] = {path, 0};
-    char *envp[] = {"PATH=/bin", "TZ=UTC+5", "SSL_CERT_FILE=/ssl/cert.pem", 0};
+#ifndef TABLERO_CLAVE
+#define TABLERO_CLAVE ""
+#endif
+    char *envp[] = {"PATH=/bin", "TZ=UTC+5", "SSL_CERT_FILE=/ssl/cert.pem", "TABLERO_CLAVE=" TABLERO_CLAVE, 0};
     execve(path, argv, envp); _exit(127);
   }
   app_pid = p; app_exited = 0; app_start = now(); snprintf(app_ver, sizeof app_ver, "%s", ver);

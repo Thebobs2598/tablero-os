@@ -49,7 +49,7 @@ int net_sync_time(void) {
 static mbedtls_x509_crt cacert; static int ca_loaded;
 static mbedtls_entropy_context entropy; static mbedtls_ctr_drbg_context drbg; static int rng_ok;
 
-static int https_req(const char *method, const char *host, const char *path, const char *ctype, const unsigned char *data, size_t dlen,
+static int https_req(const char *method, const char *host, const char *path, const char *auth, const char *ctype, const unsigned char *data, size_t dlen,
                      unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
   *body = 0; *len = 0; err[0] = 0;
   if (!rng_ok) {
@@ -77,6 +77,7 @@ static int https_req(const char *method, const char *host, const char *path, con
   }
   char req[1024];
   int rl = snprintf(req, sizeof req, "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: tablero-os\r\nAccept-Encoding: identity\r\nConnection: close\r\n", method, path, host);
+  if (auth && auth[0]) rl += snprintf(req + rl, sizeof req - rl, "Authorization: Bearer %s\r\n", auth);
   if (data) rl += snprintf(req + rl, sizeof req - rl, "Content-Type: %s\r\nContent-Length: %zu\r\n", ctype ? ctype : "application/json", dlen);
   rl += snprintf(req + rl, sizeof req - rl, "\r\n");
   if (mbedtls_ssl_write(&ssl, (unsigned char *)req, rl) < 0) { snprintf(err, errlen, "error al enviar"); goto out; }
@@ -103,9 +104,12 @@ out:
   return code;
 }
 int https_get(const char *host, const char *path, unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
-  return https_req("GET", host, path, 0, 0, 0, body, len, max, err, errlen);
+  return https_req("GET", host, path, 0, 0, 0, 0, body, len, max, err, errlen);
 }
 int https_post(const char *host, const char *path, const char *ctype, const unsigned char *data, size_t dlen,
                unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
-  return https_req("POST", host, path, ctype, data, dlen, body, len, max, err, errlen);
+  return https_req("POST", host, path, 0, ctype, data, dlen, body, len, max, err, errlen);
+}
+int https_get_auth(const char *host, const char *path, const char *auth, unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
+  return https_req("GET", host, path, auth, 0, 0, 0, body, len, max, err, errlen);
 }

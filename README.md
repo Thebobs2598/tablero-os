@@ -23,3 +23,12 @@ python3 tools/mkboot.py boot-original.img build/base cacert.pem salida.tar build
 ## Volver a Android
 
 Flashea en Odin (casilla AP) un `.tar` con el `boot.img` original del firmware. No se toca ninguna otra partición.
+
+## Servidor de estado (`servidor/`)
+
+Funciones de Vercel sin dependencias. Variables de entorno: `VERCEL_TOKEN`, `CLAVE_TELEFONO`, `CLAVE_PC`, y Upstash Redis conectado desde el Marketplace de Vercel (`KV_REST_API_URL`, `KV_REST_API_TOKEN`).
+
+- `POST /api/claude` — recibe los hooks de Claude Code (clave `CLAVE_PC`).
+- `GET /api/estado` — lo que lee el teléfono (clave `CLAVE_TELEFONO`).
+
+La dirección del servidor va en `release/config.txt` (`servidor=...`). Las claves nunca se guardan en el repositorio.
