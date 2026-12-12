@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "18"
+#define APP_VERSION "19"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -234,6 +234,119 @@ static void enviar_pregunta(void) {
   snprintf(respondido_id, sizeof respondido_id, "%s", pend_id); responder(pend_id, j);
 }
 
+
+// ------------------------------------------------------------ pantalla "Consumo de Vercel"
+static pthread_mutex_t mxc = PTHREAD_MUTEX_INITIALIZER;
+static char consumo_txt[16384], consumo_err[96]; static volatile int consumo_estado, consumo_forzar;
+static void *hilo_consumo(void *arg) {
+  (void)arg; unsigned char *b; size_t n; char err[96];
+  const char *clave = getenv("TABLERO_CLAVE");
+  int code = https_get_auth(servidor, consumo_forzar ? "/api/consumo?forzar=1" : "/api/consumo", clave, &b, &n, 16000, err, sizeof err);
+  pthread_mutex_lock(&mxc);
+  if (code == 200) { snprintf(consumo_txt, sizeof consumo_txt, "%s", (char *)b); consumo_estado = 2; }
+  else { if (code < 0) snprintf(consumo_err, sizeof consumo_err, "%.80s", err); else snprintf(consumo_err, sizeof consumo_err, "El servidor respondió %d", code); consumo_estado = 3; }
+  pthread_mutex_unlock(&mxc);
+  free(b); return 0;
+}
+static void pedir_consumo(int forzar) {
+  if (consumo_estado == 1 || !servidor[0]) return;
+  consumo_forzar = forzar; consumo_estado = 1; pthread_t t; pthread_create(&t, 0, hilo_consumo, 0); pthread_detach(t);
+}
+// numeros legibles: 382200 -> "382 mil", 0.2184 horas -> "13 min"
+static void cifra(double v, const char *unidad, char *out, int n) {
+  char u[24]; snprintf(u, sizeof u, "%s", unidad);
+  if (strstr(u, "Hour") && !strstr(u, "GB") && v < 1) { snprintf(out, n, "%.0f min", v * 60); return; }
+  if (!strcmp(u, "Invocations")) snprintf(u, sizeof u, "llamadas"); else if (!strcmp(u, "Requests")) snprintf(u, sizeof u, "pedidos");
+  else if (!strcmp(u, "Hours")) snprintf(u, sizeof u, "h"); else if (!strcmp(u, "GB-Hours")) snprintf(u, sizeof u, "GB-h");
+  if (v >= 1e6) snprintf(out, n, "%.2f M %s", v / 1e6, u);
+  else if (v >= 1e4) snprintf(out, n, "%.0f mil %s", v / 1e3, u);
+  else if (v >= 100) snprintf(out, n, "%.0f %s", v, u);
+  else snprintf(out, n, "%.2f %s", v, u);
+}
+#define NSERV 6
+static struct { char nom[44], uni[20]; double cant, lim, costo; double dia[14]; char dlab[14][6]; int nd; char proy[5][34]; double pc[5]; int np; } serv[NSERV];
+static int nserv, serv_sel; static char cons_desde[12], cons_hasta[12]; static int cons_edad;
+static void leer_consumo(void) {
+  static char c[16384]; pthread_mutex_lock(&mxc); snprintf(c, sizeof c, "%s", consumo_txt); pthread_mutex_unlock(&mxc);
+  nserv = 0; consumo_err[0] = 0;
+  for (char *l = strtok(c, "\n"); l; l = strtok(0, "\n")) {
+    char *f[7]; int k = 0; f[k++] = l; for (char *p = l; *p && k < 7; p++) if (*p == '|') { *p = 0; f[k++] = p + 1; }
+    if (l[0] == 'R' && k >= 4) { snprintf(cons_desde, sizeof cons_desde, "%s", f[1]); snprintf(cons_hasta, sizeof cons_hasta, "%s", f[2]); cons_edad = atoi(f[3]); }
+    else if (l[0] == 'E' && k >= 2) snprintf(consumo_err, sizeof consumo_err, "%.90s", f[1]);
+    else if (l[0] == 'U' && k >= 6 && nserv < NSERV) {
+      int i = nserv++; memset(&serv[i], 0, sizeof serv[i]);
+      snprintf(serv[i].nom, sizeof serv[i].nom, "%s", f[1]); serv[i].cant = atof(f[2]); snprintf(serv[i].uni, sizeof serv[i].uni, "%s", f[3]);
+      serv[i].lim = atof(f[4]); serv[i].costo = atof(f[5]);
+    } else if ((l[0] == 'D' || l[0] == 'J') && k >= 4) {
+      for (int i = 0; i < nserv; i++) if (!strcmp(serv[i].nom, f[1])) {
+        if (l[0] == 'D' && serv[i].nd < 14) { snprintf(serv[i].dlab[serv[i].nd], 6, "%s", f[2]); serv[i].dia[serv[i].nd++] = atof(f[3]); }
+        if (l[0] == 'J' && serv[i].np < 5) { snprintf(serv[i].proy[serv[i].np], 34, "%s", f[2]); serv[i].pc[serv[i].np++] = atof(f[3]); }
+      }
+    }
+  }
+  if (serv_sel >= nserv) serv_sel = 0;
+}
+static void color_uso(double pct, int *r, int *g, int *b) {
+  if (pct >= 0.8) { *r = 239; *g = 83; *b = 80; } else if (pct >= 0.5) { *r = 253; *g = 216; *b = 53; } else { *r = 102; *g = 187; *b = 106; }
+}
+static Caja b_cons_act = {20, 730, 214, 56}, b_cons_volver = {246, 730, 214, 56};
+static Caja fila_serv(int i) { Caja c = {14, 84 + i * 50, 452, 48}; return c; }
+static void dibujar_consumo(void) {
+  char t[128], v[64];
+  gfx_clear(0, 0, 0);
+  text(20, 16, F_BIG, 80, 200, 255, "Consumo de Vercel");
+  if (consumo_estado == 1 && !nserv) snprintf(t, sizeof t, "Cargando...");
+  else if (consumo_estado == 3) snprintf(t, sizeof t, "Error: %.40s", consumo_err);
+  else snprintf(t, sizeof t, "Últimos 30 días · datos de hace %d min%s", cons_edad, consumo_estado == 1 ? " · actualizando" : "");
+  text(20, 54, F_SML, 150, 150, 150, t);
+  if (consumo_err[0] && consumo_estado == 2) texto_envuelto(20, 84, F_SML, 44, 3, 239, 83, 80, consumo_err);
+  // --- lista de servicios: barra = parte usada del limite gratis del plan Hobby
+  for (int i = 0; i < nserv; i++) {
+    Caja c = fila_serv(i); int sel = i == serv_sel;
+    rect(c.x, c.y, c.w, c.h - 4, sel ? 30 : 16, sel ? 34 : 16, sel ? 48 : 20);
+    if (sel) frame(c.x, c.y, c.w, c.h - 4, 2, 66, 165, 245);
+    snprintf(t, sizeof t, "%s", serv[i].nom); recortar(t, 24); text(c.x + 10, c.y + 4, F_SML, 240, 240, 240, t);
+    cifra(serv[i].cant, serv[i].uni, v, sizeof v); text(c.x + c.w - 10 - text_w(F_SML, v), c.y + 4, F_SML, 200, 200, 200, v);
+    int bw = c.w - 20, r, g, b;
+    if (serv[i].lim > 0) {
+      double pct = serv[i].cant / serv[i].lim; color_uso(pct, &r, &g, &b);
+      bw -= 56;   // espacio para el porcentaje
+      rect(c.x + 10, c.y + 30, bw, 8, 40, 40, 48); rect(c.x + 10, c.y + 30, (int)(bw * (pct > 1 ? 1 : pct)), 8, r, g, b);
+      snprintf(t, sizeof t, "%.0f%%", pct * 100); text(c.x + c.w - 10 - text_w(F_SML, t), c.y + 23, F_SML, r, g, b, t);
+    } else if (serv[i].costo > 0) { snprintf(t, sizeof t, "$%.2f", serv[i].costo); text(c.x + 10, c.y + 24, F_SML, 255, 167, 38, t); }
+    else text(c.x + 10, c.y + 24, F_SML, 110, 110, 110, "límite: revisar en vercel.com");
+  }
+  if (!nserv) { gfx_flip(); return; }
+  // --- grafico por dia del servicio elegido
+  int y0 = 84 + NSERV * 50 + 8, gh = 150; int i = serv_sel;
+  snprintf(t, sizeof t, "Por día: %s", serv[i].nom); recortar(t, 32); text(20, y0, F_SML, 255, 200, 80, t);
+  double mx = 0; for (int d = 0; d < serv[i].nd; d++) if (serv[i].dia[d] > mx) mx = serv[i].dia[d];
+  int gy = y0 + 28, bw = (W - 60) / 14;
+  if (serv[i].lim > 0) {   // linea del "ritmo seguro": el limite mensual repartido en 30 dias
+    double ritmo = serv[i].lim / 30; if (ritmo > mx) mx = ritmo;
+    int ly = gy + gh - (int)(gh * ritmo / (mx ? mx : 1));
+    for (int x = 40; x < W - 20; x += 8) rect(x, ly, 4, 1, 239, 83, 80);
+    text(W - 20 - text_w(F_SML, "ritmo máximo"), ly + 4, F_SML, 239, 83, 80, "ritmo máximo");
+  }
+  for (int d = 0; d < serv[i].nd; d++) {
+    int h = mx > 0 ? (int)(gh * serv[i].dia[d] / mx) : 0;
+    rect(40 + d * bw, gy + gh - h, bw - 4, h, d == serv[i].nd - 1 ? 102 : 66, d == serv[i].nd - 1 ? 187 : 165, d == serv[i].nd - 1 ? 106 : 245);
+    if (d % 4 == 1 || d == serv[i].nd - 1) text(40 + d * bw - 8, gy + gh + 4, F_SML, 110, 110, 110, serv[i].dlab[d]);
+  }
+  cifra(mx, serv[i].uni, v, sizeof v); text(W - 20 - text_w(F_SML, v), y0, F_SML, 110, 110, 110, v);
+  rect(38, gy + gh, W - 58, 1, 70, 70, 80);
+  // --- por proyecto
+  int py = gy + gh + 30; double tot = 0; for (int p = 0; p < serv[i].np; p++) tot += serv[i].pc[p];
+  text(20, py, F_SML, 255, 200, 80, "Por proyecto"); py += 24;
+  for (int p = 0; p < serv[i].np && p < 3; p++) {
+    double f = tot > 0 ? serv[i].pc[p] / tot : 0;
+    snprintf(t, sizeof t, "%s", serv[i].proy[p]); recortar(t, 26); text(20, py, F_SML, 230, 230, 230, t);
+    snprintf(t, sizeof t, "%.0f%%", f * 100); text(W - 20 - text_w(F_SML, t), py, F_SML, 230, 230, 230, t);
+    rect(250, py + 6, 150, 8, 40, 40, 48); rect(250, py + 6, (int)(150 * f), 8, 66, 165, 245);
+    py += 24;
+  }
+}
+
 // recuerda el ultimo estado de cada proyecto para detectar cuando pasa a "Te espera"
 #define NMEM 16
 static struct { char clave[80]; char estado[16]; } mem[NMEM]; static int nmem, primera_carga = 1;
@@ -274,7 +387,8 @@ int main(void) {
   const char *autos_t[] = {"Auto 1 min", "Auto 2 min", "Auto 5 min", "Auto 15 min", "Siempre"};
   int bloqueado = 0; time_t actividad = time(0), alarma_desde = 0, ultimo_dibujo = 0; time_t datos_vistos = 0;
   Caja b_brillo = {12, H - 62, 108, 50}, b_bloq = {128, H - 62, 108, 50}, b_auto = {244, H - 62, 120, 50}, b_mas = {372, H - 62, 96, 50};
-  Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, (W - 50) / 2, 60}, b_volver = {30 + (W - 50) / 2, H - 150, (W - 50) / 2, 60};
+  Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 140, 60}, b_consumo = {170, H - 150, 140, 60}, b_volver = {320, H - 150, 140, 60};
+  int pantalla_consumo = 0;
   Caja b_modo = {20, 496, W - 40, 54}, b_vmenos = {20, 560, 90, 54}, b_vmas = {W - 110, 560, 90, 54};
   int pantalla_mas = 0;
 #ifdef SIM
@@ -323,10 +437,17 @@ int main(void) {
       toque = 0;
     }
     if (con_pend) toque = 0;
+    if (toque && !bloqueado && pantalla_consumo) {
+      if (dentro(b_cons_volver, tx, ty)) pantalla_consumo = 0;
+      else if (dentro(b_cons_act, tx, ty)) pedir_consumo(1);
+      else for (int i = 0; i < nserv; i++) if (dentro(fila_serv(i), tx, ty)) serv_sel = i;
+      toque = 0;
+    }
     if (toque && !bloqueado && pantalla_mas) {
       if (dentro(b_buscar, tx, ty) && act_fase != ACT_REVISANDO && act_fase != ACT_DESCARGANDO && act_fase != ACT_VERIFICANDO) { act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub..."); pthread_t t; pthread_create(&t, 0, hilo_actualizar, 0); pthread_detach(t); }
       else if (dentro(b_probar, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
       else if (dentro(b_volver, tx, ty)) pantalla_mas = 0;
+      else if (dentro(b_consumo, tx, ty)) { pantalla_consumo = 1; pedir_consumo(0); }
       else if (dentro(b_modo, tx, ty)) solo_vibrar = !solo_vibrar;
       else if (dentro(b_vmenos, tx, ty) && !solo_vibrar) { if (volumen > 1) volumen--; vista_previa = 1; }
       else if (dentro(b_vmas, tx, ty) && !solo_vibrar) { if (volumen < 10) volumen++; vista_previa = 1; }
@@ -452,6 +573,12 @@ int main(void) {
     }
 
 
+    if (pantalla_consumo) {   // ---- consumo de Vercel con graficos
+      if (consumo_estado == 2 || consumo_estado == 1) leer_consumo();
+      dibujar_consumo();
+      boton(b_cons_act, consumo_estado == 1 ? "Actualizando..." : "Actualizar", 0); boton(b_cons_volver, "Volver", 0);
+      gfx_flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
+    }
     if (pantalla_mas) {   // ---- pantalla de sistema y actualizaciones
       char v[96], w[64], ip[32], updb[96], base[32]; int carg, bat = bateria(&carg);
       leer_estado("wifi", w, sizeof w); leer_estado("ip", ip, sizeof ip); leer_estado("actualizacion", updb, sizeof updb); leer_estado("base", base, sizeof base);
@@ -485,7 +612,7 @@ int main(void) {
         snprintf(v, sizeof v, "Volumen %d", volumen); text((W - text_w(F_SML, v)) / 2, 566, F_SML, 230, 230, 230, v);
         for (int i = 0; i < 10; i++) rect(W / 2 - 100 + i * 20, 592, 16, 10, i < volumen ? 66 : 40, i < volumen ? 165 : 40, i < volumen ? 245 : 48);
       }
-      boton(b_probar, "Probar alarma", 0); boton(b_volver, "Volver", 0);
+      boton(b_probar, "Probar alarma", 0); boton(b_consumo, "Consumo", 0); boton(b_volver, "Volver", 0);
       gfx_flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
     }
     snprintf(hora, sizeof hora, "%02d:%02d", tm.tm_hour, tm.tm_min);
