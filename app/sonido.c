@@ -275,3 +275,18 @@ void sonido_kernel(void) {
   static int hecho; if (hecho || kmsg_fd < 0) return; hecho = 1;
   char k[320]; kmsg_resumen(k, sizeof k); strncat(sonido_diag, k, sizeof sonido_diag - strlen(sonido_diag) - 1);
 }
+// volumen del altavoz 1..10 sobre el rango real del control del codec
+int sonido_volumen(int nivel) {
+  if (ctl_open() < 0) return -1;
+  int ok = 0;
+  const char *nombres[] = {"SPKL Playback Volume", "SPKR Playback Volume"};
+  for (int k = 0; k < 2; k++) for (int i = 0; i < ctl_n; i++) {
+    if (strcmp((char *)ctl_ids[i].name, nombres[k])) continue;
+    struct snd_ctl_elem_info info; memset(&info, 0, sizeof info); info.id = ctl_ids[i];
+    if (ioctl(ctl_fd, SNDRV_CTL_IOCTL_ELEM_INFO, &info) < 0 || info.type != SNDRV_CTL_ELEM_TYPE_INTEGER) break;
+    long mn = info.value.integer.min, mx = info.value.integer.max, v = mn + (mx - mn) * nivel / 10;
+    char t[24]; snprintf(t, sizeof t, "%ld", v); if (ctl_set(nombres[k], t) == 0) ok++;
+    break;
+  }
+  return ok;
+}

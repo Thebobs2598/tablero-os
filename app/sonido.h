@@ -5,3 +5,4 @@ int sonido_pitido(int hz, int ms);
 void sonido_silencio(int ms);
 void sonido_estado(char *out, int n);
 void sonido_kernel(void);
+int sonido_volumen(int nivel);   // 1..10

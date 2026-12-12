@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "14"
+#define APP_VERSION "15"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -125,17 +125,26 @@ static void badge(int xr, int y, const char *t, int r, int g, int b) {
 
 
 // ------------------------------------------------------------ alarma (hilo aparte: vibra y pita)
-static volatile int alarma_on, alarma_fuerte;
+static volatile int alarma_on, alarma_fuerte, solo_vibrar, volumen = 7, vista_previa;
 static char alarma_txt[96], alarma_proy[48];
 static void *hilo_alarma(void *arg) {
   (void)arg;
   int hay_sonido = -1;
   while (!salir) {
-    if (!alarma_on) { usleep(200000); continue; }
-    if (hay_sonido < 0) hay_sonido = sonido_preparar() == 0;
+    static int vol_puesto = -1;
+    if (vista_previa && !solo_vibrar) {   // al cambiar el volumen: un bip corto de muestra
+      vista_previa = 0;
+      if (hay_sonido < 0) hay_sonido = sonido_preparar() == 0;
+      if (hay_sonido) { if (vol_puesto != volumen) { sonido_volumen(volumen); vol_puesto = volumen; } sonido_pitido(1760, 150); sonido_silencio(100); }
+      continue;
+    }
+    vista_previa = 0;
+    if (!alarma_on) { usleep(100000); continue; }
+    if (!solo_vibrar && hay_sonido < 0) hay_sonido = sonido_preparar() == 0;
+    if (hay_sonido > 0 && vol_puesto != volumen) { sonido_volumen(volumen); vol_puesto = volumen; }
     for (int i = 0; i < 3 && alarma_on; i++) {   // bip-bip-bip con vibracion
       vibrar(350);
-      if (hay_sonido) { sonido_pitido(1760, 180); sonido_silencio(120); sonido_kernel(); } else usleep(300000);
+      if (hay_sonido > 0 && !solo_vibrar) { sonido_pitido(1760, 180); sonido_silencio(120); sonido_kernel(); } else usleep(300000);
     }
     if (!alarma_fuerte) alarma_on = 0;          // aviso suave: una sola rafaga
     for (int i = 0; i < 9 && alarma_on; i++) usleep(100000);
@@ -191,6 +200,7 @@ int main(void) {
   int bloqueado = 0; time_t actividad = time(0), alarma_desde = 0, ultimo_dibujo = 0; time_t datos_vistos = 0;
   Caja b_brillo = {12, H - 62, 108, 50}, b_bloq = {128, H - 62, 108, 50}, b_auto = {244, H - 62, 120, 50}, b_mas = {372, H - 62, 96, 50};
   Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, (W - 50) / 2, 60}, b_volver = {30 + (W - 50) / 2, H - 150, (W - 50) / 2, 60};
+  Caja b_modo = {20, 496, W - 40, 54}, b_vmenos = {20, 560, 90, 54}, b_vmas = {W - 110, 560, 90, 54};
   int pantalla_mas = 0;
 #ifdef SIM
   if (getenv("SIM_MAS")) { pantalla_mas = 1; act_fase = ACT_DESCARGANDO; net_total = 830000; net_recibido = 412000; snprintf(act_msg, sizeof act_msg, "Descargando la versión 7..."); }
@@ -210,6 +220,9 @@ int main(void) {
       if (dentro(b_buscar, tx, ty) && act_fase != ACT_REVISANDO && act_fase != ACT_DESCARGANDO && act_fase != ACT_VERIFICANDO) { act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub..."); pedir_act = 1; }
       else if (dentro(b_probar, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
       else if (dentro(b_volver, tx, ty)) pantalla_mas = 0;
+      else if (dentro(b_modo, tx, ty)) solo_vibrar = !solo_vibrar;
+      else if (dentro(b_vmenos, tx, ty) && !solo_vibrar) { if (volumen > 1) volumen--; vista_previa = 1; }
+      else if (dentro(b_vmas, tx, ty) && !solo_vibrar) { if (volumen < 10) volumen++; vista_previa = 1; }
       toque = 0;
     }
     if (toque && !bloqueado) {
@@ -322,8 +335,14 @@ int main(void) {
         if (!mal) rect(20, py + 30, (W - 40) * pct / 100, 16, 66, 165, 245);
         if (act_fase == ACT_DESCARGANDO && net_total) { snprintf(v, sizeof v, "%d de %d KB", (int)(net_recibido / 1024), (int)(net_total / 1024)); text(20, py + 54, F_SML, 150, 150, 150, v); }
       }
-      text(20, H - 210, F_SML, 140, 140, 140, "Sonido:");
-      snprintf(v, sizeof v, "%.44s", sonido_diag); text(20, H - 186, F_SML, 140, 140, 140, v);
+      text(20, 470, F_SML, 255, 200, 80, "ALARMA");
+      boton(b_modo, solo_vibrar ? "Modo: solo vibración" : "Modo: sonido + vibración", 0);
+      boton(b_vmenos, "-", 0); boton(b_vmas, "+", 0);
+      if (solo_vibrar) text((W - text_w(F_SML, "(volumen desactivado)")) / 2, 577, F_SML, 110, 110, 110, "(volumen desactivado)");
+      else {
+        snprintf(v, sizeof v, "Volumen %d", volumen); text((W - text_w(F_SML, v)) / 2, 566, F_SML, 230, 230, 230, v);
+        for (int i = 0; i < 10; i++) rect(W / 2 - 100 + i * 20, 592, 16, 10, i < volumen ? 66 : 40, i < volumen ? 165 : 40, i < volumen ? 245 : 48);
+      }
       boton(b_probar, "Probar alarma", 0); boton(b_volver, "Volver", 0);
       gfx_flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
     }
