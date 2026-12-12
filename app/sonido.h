@@ -8,3 +8,7 @@ void sonido_kernel(void);
 int sonido_volumen(int nivel);   // 1..10
 void sonido_parar(void);
 void sonido_cerrar(void);
+// musica (radio): escribe cuadros ya convertidos al formato del PCM; abre el audio si hace falta.
+// Devuelve 0, o -1 si no hay sonido. *sesion cambia cada vez que el PCM se abrio de nuevo.
+int sonido_musica(const short *d, int cuadros);
+void sonido_formato(int *tasa_hz, int *canales_n, int *sesion);

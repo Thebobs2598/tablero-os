@@ -13,3 +13,10 @@ extern volatile size_t net_recibido, net_total;
 int https_get_hdr(const char *host, const char *path, const char *hdr, unsigned char **body, size_t *len, size_t max, char *err, int errlen);
 int https_post_auth(const char *host, const char *path, const char *auth, const char *ctype, const unsigned char *data, size_t dlen,
                     unsigned char **body, size_t *len, size_t max, char *err, int errlen);
+
+// Transmision continua por HTTP o HTTPS (radios por internet). Sigue redirecciones.
+// hdrs recibe las cabeceras de la respuesta final (para icy-metaint, icy-name...).
+typedef struct Flujo Flujo;
+Flujo *flujo_abrir(const char *url, const char *extra_hdr, char *hdrs, int hdrslen, char *err, int errlen);
+int flujo_leer(Flujo *f, unsigned char *b, int n);   // >0 bytes, 0 fin, <0 error o 15 s sin datos
+void flujo_cerrar(Flujo *f);

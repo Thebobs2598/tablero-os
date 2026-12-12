@@ -12,6 +12,6 @@ if [ ! -f build/mbed/libmbed.a ]; then
   python3 -m ziglang ar rcs build/mbed/libmbed.a build/mbed/*.o
 fi
 COMMON="common/gfx.c common/net.c -I$MBEDTLS/include build/mbed/libmbed.a -static -s"
-$CC -o build/tablero-app app/app.c app/equipo.c app/sonido.c $COMMON
+$CC -o build/tablero-app app/app.c app/equipo.c app/sonido.c app/radio.c $COMMON
 if [ -f "$SECRETS/secrets.h" ]; then $CC -I"$SECRETS" -o build/base base/base.c $COMMON; fi
 echo "compilado en build/"

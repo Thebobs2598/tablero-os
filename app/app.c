@@ -15,11 +15,12 @@
 #include "../common/net.h"
 #include "equipo.h"
 #include "sonido.h"
+#include "radio.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "23"
+#define APP_VERSION "24"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -394,6 +395,67 @@ static void dibujar_consumo(void) {
     snprintf(t, sizeof t, "%.0f%%", serv[i].pc[p] / tot * 100); text(W - 20 - text_w(F_SML, t), ly, F_SML, 230, 230, 230, t);
   }
 }
+// ------------------------------------------------------------ pantalla "Radio"
+#define NRAD 60
+static char rad_nom[NRAD][44], rad_url[NRAD][404], rad_ciudad[NRAD][24]; static int rad_kbps[NRAD], nrad;
+static volatile int radios_estado; static char radios_err[96]; static int rad_pag, rad_vol = 6;
+static void *hilo_radios(void *arg) {
+  (void)arg; unsigned char *b; size_t n; char err[96];
+  int code = https_get_auth(servidor, "/api/radios", getenv("TABLERO_CLAVE"), &b, &n, 65536, err, sizeof err);
+  if (code == 200) {
+    int k = 0;
+    for (char *l = strtok((char *)b, "\n"); l && k < NRAD; l = strtok(0, "\n")) {
+      if (l[0] == 'E' && l[1] == '|') { snprintf(radios_err, sizeof radios_err, "%.90s", l + 2); continue; }
+      if (l[0] != 'S' || l[1] != '|') continue;
+      char *f[5]; int c = 0; f[c++] = l; for (char *p = l; *p && c < 5; p++) if (*p == '|') { *p = 0; f[c++] = p + 1; }
+      if (c < 5) continue;
+      snprintf(rad_nom[k], 44, "%s", f[1]); snprintf(rad_url[k], 404, "%s", f[2]); rad_kbps[k] = atoi(f[3]); snprintf(rad_ciudad[k], 24, "%s", f[4]); k++;
+    }
+    nrad = k; radios_estado = k ? 2 : 3; if (!k && !radios_err[0]) snprintf(radios_err, sizeof radios_err, "La lista llegó vacía");
+  } else { if (code < 0) snprintf(radios_err, sizeof radios_err, "%.80s", err); else snprintf(radios_err, sizeof radios_err, "El servidor respondió %d", code); radios_estado = 3; }
+  free(b); return 0;
+}
+static void pedir_radios(void) { if (radios_estado == 1 || !servidor[0]) return; radios_estado = 1; pthread_t t; pthread_create(&t, 0, hilo_radios, 0); pthread_detach(t); }
+static Caja b_rdetener = {20, 206, 210, 56}, b_rmenos = {246, 206, 64, 56}, b_rmas = {396, 206, 64, 56};
+static Caja b_rant = {20, 730, 100, 56}, b_rvolver = {130, 730, 220, 56}, b_rsig = {360, 730, 100, 56};
+static Caja fila_radio(int i) { Caja c = {14, 276 + i * 52, 452, 50}; return c; }
+static void dibujar_radio(void) {
+  char t[160], nom[64], est[80], tit[128];
+  gfx_clear(0, 0, 0);
+  text(20, 16, F_BIG, 80, 200, 255, "Radio");
+  int paginas = (nrad + 7) / 8; if (paginas < 1) paginas = 1;
+  snprintf(t, sizeof t, "%d/%d", rad_pag + 1, paginas); text(W - 20 - text_w(F_SML, t), 24, F_SML, 150, 150, 150, t);
+  // tarjeta de lo que suena
+  radio_info(nom, sizeof nom, est, sizeof est, tit, sizeof tit);
+  rect(14, 60, 452, 136, 16, 18, 26); frame(14, 60, 452, 136, 1, 50, 60, 80);
+  if (radio_activa()) {
+    snprintf(t, sizeof t, "%s", nom); recortar(t, 26); text(28, 70, F_BIG, 255, 255, 255, t);
+    int ok = !strncmp(est, "Sonando", 7);
+    text(28, 108, F_SML, ok ? 102 : 255, ok ? 187 : 200, ok ? 106 : 80, est);
+    if (tit[0]) texto_envuelto(28, 136, F_SML, 42, 2, 255, 220, 140, tit);
+  } else {
+    text(28, 80, F_BIG, 150, 150, 150, "Sin reproducir");
+    text(28, 124, F_SML, 120, 120, 120, est[0] && strcmp(est, "Detenida") ? est : "Toca una emisora para escucharla");
+  }
+  boton(b_rdetener, radio_activa() ? "Detener" : "Detenida", 0);
+  boton(b_rmenos, "-", 0); boton(b_rmas, "+", 0);
+  snprintf(t, sizeof t, "Vol %d", rad_vol); text(353 - text_w(F_SML, t) / 2, 224, F_SML, 230, 230, 230, t);
+  // lista
+  if (radios_estado == 1 && !nrad) text(20, 290, F_SML, 150, 150, 150, "Cargando emisoras...");
+  if (radios_estado == 3) texto_envuelto(20, 290, F_SML, 44, 3, 239, 83, 80, radios_err);
+  for (int i = 0; i < 8; i++) {
+    int k = rad_pag * 8 + i; if (k >= nrad) break;
+    Caja c = fila_radio(i); int suena = radio_activa() && !strcmp(nom, rad_nom[k]);
+    rect(c.x, c.y, c.w, c.h - 4, suena ? 30 : 16, suena ? 40 : 16, suena ? 34 : 20);
+    if (suena) frame(c.x, c.y, c.w, c.h - 4, 2, 102, 187, 106);
+    snprintf(t, sizeof t, "%s", rad_nom[k]); recortar(t, 42); text(c.x + 10, c.y + 3, F_SML, 240, 240, 240, t);
+    if (rad_ciudad[k][0] && rad_kbps[k]) snprintf(t, sizeof t, "%s · %d kbps", rad_ciudad[k], rad_kbps[k]);
+    else if (rad_kbps[k]) snprintf(t, sizeof t, "%d kbps", rad_kbps[k]); else snprintf(t, sizeof t, "%s", rad_ciudad[k]);
+    text(c.x + 10, c.y + 24, F_SML, 130, 130, 130, t);
+  }
+  boton(b_rant, "<", 0); boton(b_rvolver, "Volver", 0); boton(b_rsig, ">", 0);
+}
+
 // recuerda el ultimo estado de cada proyecto para detectar cuando pasa a "Te espera"
 #define NMEM 16
 static struct { char clave[80]; char estado[16]; } mem[NMEM]; static int nmem, primera_carga = 1;
@@ -433,7 +495,8 @@ int main(void) {
   int autos[] = {60, 120, 300, 900, 0}, ai = 1;           // apagar pantalla tras... (0 = nunca)
   const char *autos_t[] = {"Auto 1 min", "Auto 2 min", "Auto 5 min", "Auto 15 min", "Siempre"};
   int bloqueado = 0; time_t actividad = time(0), alarma_desde = 0, ultimo_dibujo = 0; time_t datos_vistos = 0;
-  Caja b_brillo = {12, H - 62, 108, 50}, b_bloq = {128, H - 62, 108, 50}, b_auto = {244, H - 62, 120, 50}, b_mas = {372, H - 62, 96, 50};
+  Caja b_brillo = {6, H - 62, 86, 50}, b_bloq = {98, H - 62, 92, 50}, b_auto = {196, H - 62, 116, 50}, b_radio = {318, H - 62, 74, 50}, b_mas = {398, H - 62, 76, 50};
+  int pantalla_radio = 0;
   Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 140, 60}, b_consumo = {170, H - 150, 140, 60}, b_volver = {320, H - 150, 140, 60};
   int pantalla_consumo = 0;
   Caja b_modo = {20, 496, W - 40, 54}, b_vmenos = {20, 560, 90, 54}, b_vmas = {W - 110, 560, 90, 54};
@@ -484,6 +547,18 @@ int main(void) {
       toque = 0;
     }
     if (con_pend) toque = 0;
+    if (toque && !bloqueado && pantalla_radio) {
+      int paginas = (nrad + 7) / 8;
+      if (dentro(b_rvolver, tx, ty)) pantalla_radio = 0;
+      else if (dentro(b_rant, tx, ty)) { if (rad_pag > 0) rad_pag--; }
+      else if (dentro(b_rsig, tx, ty)) { if (rad_pag + 1 < paginas) rad_pag++; }
+      else if (dentro(b_rdetener, tx, ty)) radio_parar();
+      else if (dentro(b_rmenos, tx, ty)) { if (rad_vol > 1) rad_vol--; radio_volumen(rad_vol); }
+      else if (dentro(b_rmas, tx, ty)) { if (rad_vol < 10) rad_vol++; radio_volumen(rad_vol); }
+      else if (radios_estado == 3 && ty > 270 && ty < 700) pedir_radios();   // reintentar
+      else for (int i = 0; i < 8; i++) { int k = rad_pag * 8 + i; if (k < nrad && dentro(fila_radio(i), tx, ty)) { radio_volumen(rad_vol); radio_tocar(rad_nom[k], rad_url[k]); } }
+      toque = 0;
+    }
     if (toque && !bloqueado && pantalla_consumo) {
       if (dentro(b_cons_volver, tx, ty)) pantalla_consumo = 0;
       else if (dentro(b_cons_act, tx, ty)) pedir_consumo(1);
@@ -509,6 +584,7 @@ int main(void) {
       else if (dentro(b_bloq, tx, ty)) bloqueado = 1;
       else if (dentro(b_auto, tx, ty)) ai = (ai + 1) % 5;
       else if (dentro(b_mas, tx, ty)) pantalla_mas = 1;
+      else if (dentro(b_radio, tx, ty)) { pantalla_radio = 1; if (!nrad) pedir_radios(); }
     }
 
     // ---------------- revisar si Claude te necesita o fallo un despliegue (cuando llegan datos nuevos)
@@ -542,10 +618,11 @@ int main(void) {
       primera_carga = 0;
     }
     if (alarma_on && alarma_fuerte && now - alarma_desde > 180) alarma_on = 0;   // como maximo 3 minutos
+    radio_callar = alarma_on;
 
     if (act_fase == ACT_INSTALAR) {
       gfx_clear(0, 0, 0); text(20, H / 2 - 20, F_BIG, 255, 255, 255, "Instalando..."); gfx_flip();
-      alarma_on = 0; usleep(300000); ahorro(0);
+      alarma_on = 0; radio_parar(); usleep(400000); ahorro(0);
       sonido_cerrar();
       extern char **environ; char *argv[] = {act_ruta, 0};
       execve(act_ruta, argv, environ);
@@ -624,6 +701,9 @@ int main(void) {
     }
 
 
+    if (pantalla_radio) {   // ---- radio por internet
+      dibujar_radio(); gfx_flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue;
+    }
     if (pantalla_consumo) {   // ---- consumo de Vercel con graficos
       if (consumo_estado == 2 || consumo_estado == 1) leer_consumo();
       dibujar_consumo();
@@ -731,13 +811,15 @@ int main(void) {
     if (bat >= 0) snprintf(l2, sizeof l2, "Batería %d%%%s · ", bat, carg ? " (cargando)" : ""); else l2[0] = 0;
     snprintf(l1, sizeof l1, "%sapp v%s · %s", l2, APP_VERSION, base); recortar(l1, 46);
     text(14, H - 92, F_SML, 100, 100, 100, l1);
-    boton(b_brillo, bi == 0 ? "Brillo 60" : bi == 1 ? "Brillo 25" : "Brillo 100", 0);
+    boton(b_brillo, bi == 0 ? "Luz 60" : bi == 1 ? "Luz 25" : "Luz 100", 0);
+    boton(b_radio, "Radio", radio_activa());
+    if (radio_activa()) frame(b_radio.x, b_radio.y, b_radio.w, b_radio.h, 2, 102, 187, 106);
     boton(b_bloq, "Bloquear", 0);
     boton(b_auto, autos_t[ai], 0);
     boton(b_mas, "Más", 0);
     gfx_flip();
     esperar_entrada(100, touch_fd());
   }
-  alarma_on = 0; usleep(300000); sonido_cerrar(); ahorro(0); pantalla(1);
+  alarma_on = 0; radio_parar(); usleep(400000); sonido_cerrar(); ahorro(0); pantalla(1);
   return 0;
 }

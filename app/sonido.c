@@ -307,3 +307,12 @@ void sonido_cerrar(void) {
   preparado = -1;
   pthread_mutex_unlock(&mx_snd);
 }
+void sonido_formato(int *t, int *c, int *s) { *t = tasa; *c = canales; *s = sesiones; }
+int sonido_musica(const short *d, int n) {
+  for (int intento = 0; intento < 2; intento++) {
+    if (pcm_fd < 0 && sonido_preparar() != 0) return -1;
+    if (escribir_pcm((short *)d, n) == 0) return 0;
+    sonido_cerrar();   // algo lo dejo mal (o lo cerro la alarma): reabrir una vez
+  }
+  return -1;
+}

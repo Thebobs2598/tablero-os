@@ -128,3 +128,83 @@ int https_post_auth(const char *host, const char *path, const char *auth, const 
                     unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
   return https_req("POST", host, path, auth, 0, ctype, data, dlen, body, len, max, err, errlen);
 }
+
+// ------------------------------------------------------------ transmision continua (radio)
+struct Flujo {
+  int tls; mbedtls_net_context net; mbedtls_ssl_context ssl; mbedtls_ssl_config conf;
+  mbedtls_entropy_context ent; mbedtls_ctr_drbg_context drbg;
+  unsigned char pre[8192]; int pre_n, pre_pos;   // lo que llego junto con las cabeceras
+};
+static int flujo_crudo(Flujo *f, unsigned char *b, int n) {
+  if (!f->tls) { int r = mbedtls_net_recv_timeout(&f->net, b, n, 15000); return r == 0 ? 0 : r < 0 ? -1 : r; }
+  for (;;) {
+    int r = mbedtls_ssl_read(&f->ssl, b, n);
+    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+    if (r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == 0) return 0;
+    return r < 0 ? -1 : r;
+  }
+}
+void flujo_cerrar(Flujo *f) {
+  if (!f) return;
+  if (f->tls) { mbedtls_ssl_close_notify(&f->ssl); mbedtls_ssl_free(&f->ssl); mbedtls_ssl_config_free(&f->conf); }
+  mbedtls_net_free(&f->net); mbedtls_ctr_drbg_free(&f->drbg); mbedtls_entropy_free(&f->ent); free(f);
+}
+static Flujo *flujo_uno(const char *url, const char *extra_hdr, int *code, char *loc, int loclen, char *hdrs, int hdrslen, char *err, int errlen) {
+  char host[128], port[8], path[512]; int tls;
+  if (!strncasecmp(url, "https://", 8)) { tls = 1; url += 8; snprintf(port, sizeof port, "443"); }
+  else if (!strncasecmp(url, "http://", 7)) { tls = 0; url += 7; snprintf(port, sizeof port, "80"); }
+  else { snprintf(err, errlen, "dirección no válida"); return 0; }
+  const char *sl = strchr(url, '/'); int hl = sl ? (int)(sl - url) : (int)strlen(url);
+  if (hl <= 0 || hl >= (int)sizeof host) { snprintf(err, errlen, "dirección no válida"); return 0; }
+  memcpy(host, url, hl); host[hl] = 0; snprintf(path, sizeof path, "%s", sl ? sl : "/");
+  char *dp = strchr(host, ':'); if (dp) { *dp = 0; snprintf(port, sizeof port, "%.6s", dp + 1); }
+  Flujo *f = calloc(1, sizeof *f); f->tls = tls;
+  mbedtls_net_init(&f->net); mbedtls_entropy_init(&f->ent); mbedtls_ctr_drbg_init(&f->drbg);
+  if (mbedtls_net_connect(&f->net, host, port, MBEDTLS_NET_PROTO_TCP)) { snprintf(err, errlen, "no conecta a %.60s", host); tls = f->tls = 0; flujo_cerrar(f); return 0; }
+  if (tls) {
+    mbedtls_ssl_init(&f->ssl); mbedtls_ssl_config_init(&f->conf);
+    pthread_once(&ca_una_vez, cargar_ca);
+    if (ca_estado < 0 || mbedtls_ctr_drbg_seed(&f->drbg, mbedtls_entropy_func, &f->ent, (const unsigned char *)"radio", 5)) { snprintf(err, errlen, "TLS sin preparar"); flujo_cerrar(f); return 0; }
+    mbedtls_ssl_config_defaults(&f->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+    mbedtls_ssl_conf_authmode(&f->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_ca_chain(&f->conf, &cacert, 0);
+    mbedtls_ssl_conf_rng(&f->conf, mbedtls_ctr_drbg_random, &f->drbg);
+    mbedtls_ssl_conf_read_timeout(&f->conf, 15000);
+    mbedtls_ssl_setup(&f->ssl, &f->conf); mbedtls_ssl_set_hostname(&f->ssl, host);
+    mbedtls_ssl_set_bio(&f->ssl, &f->net, mbedtls_net_send, mbedtls_net_recv, mbedtls_net_recv_timeout);
+    int r; while ((r = mbedtls_ssl_handshake(&f->ssl))) if (r != MBEDTLS_ERR_SSL_WANT_READ && r != MBEDTLS_ERR_SSL_WANT_WRITE) {
+      char e[80]; mbedtls_strerror(r, e, sizeof e); snprintf(err, errlen, "TLS: %.60s", e); flujo_cerrar(f); return 0; }
+  }
+  char req[1024]; int rl = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: tablero-os\r\nAccept: */*\r\nConnection: close\r\n%s%s\r\n",
+                                    path, host, extra_hdr ? extra_hdr : "", extra_hdr ? "\r\n" : "");
+  int w = tls ? mbedtls_ssl_write(&f->ssl, (unsigned char *)req, rl) : mbedtls_net_send(&f->net, (unsigned char *)req, rl);
+  if (w < 0) { snprintf(err, errlen, "error al enviar"); flujo_cerrar(f); return 0; }
+  // cabeceras
+  int n = 0; char *fin = 0;
+  while (n < (int)sizeof f->pre - 1) {
+    int r = flujo_crudo(f, f->pre + n, sizeof f->pre - 1 - n); if (r <= 0) break;
+    n += r; f->pre[n] = 0; if ((fin = strstr((char *)f->pre, "\r\n\r\n"))) break;
+  }
+  if (!fin || sscanf((char *)f->pre, "%*s %d", code) != 1) { snprintf(err, errlen, "respuesta inválida"); flujo_cerrar(f); return 0; }
+  *fin = 0; snprintf(hdrs, hdrslen, "%s", (char *)f->pre);
+  loc[0] = 0; char *l = strcasestr(hdrs, "\nLocation:");
+  if (l) { l += 10; while (*l == ' ') l++; int k = strcspn(l, "\r\n");
+    if (*l == '/') snprintf(loc, loclen, "%s://%s:%s%.*s", tls ? "https" : "http", host, port, k, l); else snprintf(loc, loclen, "%.*s", k, l); }
+  f->pre_pos = (unsigned char *)fin + 4 - f->pre; f->pre_n = n;
+  return f;
+}
+Flujo *flujo_abrir(const char *url, const char *extra_hdr, char *hdrs, int hdrslen, char *err, int errlen) {
+  char u[600], loc[600]; snprintf(u, sizeof u, "%s", url); err[0] = 0;
+  for (int salto = 0; salto < 6; salto++) {
+    int code = 0; Flujo *f = flujo_uno(u, extra_hdr, &code, loc, sizeof loc, hdrs, hdrslen, err, errlen);
+    if (!f) return 0;
+    if (code >= 300 && code < 400 && loc[0]) { flujo_cerrar(f); snprintf(u, sizeof u, "%s", loc); continue; }
+    if (code != 200) { snprintf(err, errlen, "la emisora respondió %d", code); flujo_cerrar(f); return 0; }
+    return f;
+  }
+  snprintf(err, errlen, "demasiadas redirecciones"); return 0;
+}
+int flujo_leer(Flujo *f, unsigned char *b, int n) {
+  if (f->pre_pos < f->pre_n) { int k = f->pre_n - f->pre_pos; if (k > n) k = n; memcpy(b, f->pre + f->pre_pos, k); f->pre_pos += k; return k; }
+  return flujo_crudo(f, b, n);
+}
