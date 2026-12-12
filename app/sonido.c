@@ -1,3 +1,4 @@
+#include <pthread.h>
 #define _GNU_SOURCE
 // Sonido sin Android: ALSA directo por ioctl (como tinyalsa, en pequeño).
 // 1) enciende la ruta al altavoz con los controles del mezclador (tiny_hw.xml de Samsung si existe,
@@ -172,6 +173,7 @@ static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   sw_ok = ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw) == 0 ? 1 : -errno;
   if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { int e = errno; close(fd); return -(4000 + e); }
   pcm_fd = fd; tasa = rate; canales = ch;
+  arranques = 0;   // cada apertura arranca como la primera vez (START explicito)
   return 0;
 }
 static char pcm_intentos[96];
@@ -213,9 +215,13 @@ static void kmsg_resumen(char *out, int n) {
   else snprintf(out, n, " | kernel: (sin mensajes)");
 }
 
-static int preparado = -1;
-int sonido_preparar(void) {
-  if (preparado >= 0) return preparado;
+static int preparado = -1, sesiones;
+static pthread_mutex_t mx_snd = PTHREAD_MUTEX_INITIALIZER;
+static int preparar_(void);
+int sonido_preparar(void) { pthread_mutex_lock(&mx_snd); int r = preparar_(); pthread_mutex_unlock(&mx_snd); return r; }
+static int preparar_(void) {
+  if (preparado >= 0 && pcm_fd >= 0) return preparado;
+  sesiones++;
   int c = ctl_open();
   int rs = c == 0 ? ruta_samsung() : -1, rc = c == 0 && rs <= 0 ? ruta_conocida() : 0;
   kmsg_marcar();
@@ -268,7 +274,7 @@ void sonido_silencio(int ms) { // rellena con silencio para que la alarma suene 
 void sonido_estado(char *out, int n) {
   int st = -1; struct snd_pcm_status ps; memset(&ps, 0, sizeof ps);
   if (pcm_fd >= 0 && ioctl(pcm_fd, SNDRV_PCM_IOCTL_STATUS, &ps) == 0) st = ps.state;
-  snprintf(out, n, "escritos %d, err %d, sw %d, start %d, estado %d", escrito_ok, escrito_err, sw_ok, arranques, st);
+  snprintf(out, n, "sesion %d, escritos %d, err %d, start %d, estado %d", sesiones, escrito_ok, escrito_err, arranques, st);
 }
 // se llama despues del primer pitido: agrega lo que dijo el kernel al diagnostico
 void sonido_kernel(void) {
@@ -293,4 +299,11 @@ int sonido_volumen(int nivel) {
 // detiene el audio limpiamente (el driver queda listo para la siguiente vez)
 void sonido_parar(void) { if (pcm_fd >= 0) ioctl(pcm_fd, SNDRV_PCM_IOCTL_DROP); }
 // cerrar del todo antes de salir o de reemplazar la app (si se cierra sonando, el chip puede quedar trabado)
-void sonido_cerrar(void) { if (pcm_fd >= 0) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_DROP); close(pcm_fd); pcm_fd = -1; } }
+// Se usa al final de CADA alarma o pitido de prueba: la siguiente vez se vuelve a aplicar la ruta del altavoz y a
+// abrir el PCM desde cero, igual que en el primer uso despues de arrancar (que es el que siempre sonaba).
+void sonido_cerrar(void) {
+  pthread_mutex_lock(&mx_snd);
+  if (pcm_fd >= 0) { sonido_silencio(60); usleep(120000); ioctl(pcm_fd, SNDRV_PCM_IOCTL_DROP); usleep(50000); close(pcm_fd); pcm_fd = -1; }
+  preparado = -1;
+  pthread_mutex_unlock(&mx_snd);
+}

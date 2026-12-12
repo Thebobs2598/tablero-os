@@ -19,7 +19,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "22"
+#define APP_VERSION "23"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -161,15 +161,17 @@ static void *hilo_alarma(void *arg) {
     if (vista_previa && !solo_vibrar) {   // al cambiar el volumen: un bip corto de muestra
       vista_previa = 0;
       if (hay_sonido < 0) hay_sonido = sonido_preparar() == 0;
-      if (hay_sonido) { if (vol_puesto != volumen) { sonido_volumen(volumen); vol_puesto = volumen; } sonido_pitido(1760, 150); sonido_silencio(100); sonido_parar(); }
+      if (hay_sonido) { sonido_volumen(volumen); vol_puesto = volumen; sonido_pitido(1760, 150); sonido_silencio(100); sonido_cerrar(); }
+      hay_sonido = -1;   // la proxima vez se abre de nuevo desde cero
       continue;
     }
     vista_previa = 0;
     static int sonando;
-    if (!alarma_on) { if (sonando) { sonido_parar(); sonando = 0; } usleep(100000); continue; }
-    sonando = 1;
+    if (!alarma_on) { if (sonando) { sonido_cerrar(); sonando = 0; hay_sonido = -1; } usleep(100000); continue; }
+    if (!sonando) sonando = 1;
     if (!solo_vibrar && hay_sonido < 0) hay_sonido = sonido_preparar() == 0;
     if (hay_sonido > 0 && vol_puesto != volumen) { sonido_volumen(volumen); vol_puesto = volumen; }
+    if (hay_sonido > 0 && sonando == 1) { sonido_volumen(volumen); sonando = 2; }   // reaplicar volumen al abrir
     for (int i = 0; i < 3 && alarma_on; i++) {   // bip-bip-bip con vibracion
       vibrar(350);
       if (hay_sonido > 0 && !solo_vibrar) { sonido_pitido(1760, 180); sonido_silencio(120); sonido_kernel(); } else usleep(300000);
