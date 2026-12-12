@@ -1,6 +1,8 @@
-build/
-base/secrets.h
 *.img
 *.tar
 *.tar.md5
+base/secrets.h
+build/
+pc/tos-puente-sesiones.json
+pc/tos-puente.json
 stock/

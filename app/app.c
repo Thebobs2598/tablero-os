@@ -26,11 +26,12 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "31"
+#define APP_VERSION "32"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
 static volatile int salir;
+static char tarjeta_proy[3][48];   // proyectos de las tarjetas de Claude que se ven (para abrir su chat)
 static int ajustes_aplicados;   // ya se aplicaron (de la memoria o del servidor): el servidor no los pisa
 static volatile int datos_de_memoria;   // lo que se ve vino de la memoria (sin conexion): no hacer sonar alarmas viejas
 static time_t guardar_en;   // ajustes: se guardan en el servidor unos segundos despues del ultimo cambio
@@ -581,24 +582,31 @@ static const char *nombre_red(int i) {   // en modo streamer los nombres de red 
   static char t[WIFI_MAX][16]; if (!streamer) return wred[i].ssid; snprintf(t[i], 16, "Red %d", i + 1); return t[i];
 }
 typedef struct { int x, y, w, c; char l[12]; } Tecla;
-static int teclas(Tecla *k) {   // c: caracter, -1 mayus, -2 borrar, -3 simbolos, -5 conectar
+static int kb_chat;   // 1: teclado del chat (con ñ, coma y "Enviar"); 0: el de las contrasenas WiFi
+static int teclas(Tecla *k) {   // c: caracter (0xF1 = ñ), -1 mayus, -2 borrar, -3 simbolos, -5 conectar/enviar
   static const char *f0 = "1234567890", *min[3] = {"qwertyuiop", "asdfghjkl_", "zxcvbnm"}, *sim[3] = {"!@#$%^&*()", "-_=+[]{};:", "'\",<>?/"};
   int n = 0, y0 = 420, h = 62;
   for (int r = 0; r < 4; r++) {
     const char *s = r == 0 ? f0 : wmodo == 2 ? sim[r - 1] : min[r - 1]; int x = r == 3 ? 72 : 0;
     if (r == 3) { k[n] = (Tecla){0, y0 + r * h, 72, -1, ""}; snprintf(k[n].l, 12, "%s", wmodo == 1 ? "MAYÚS" : "Mayús"); n++; }
-    for (int i = 0; s[i]; i++) { char ch = s[i]; if (wmodo == 1 && ch >= 'a' && ch <= 'z') ch -= 32; k[n] = (Tecla){x + i * 48, y0 + r * h, 48, ch, ""}; k[n].l[0] = ch; n++; }
+    for (int i = 0; s[i]; i++) {
+      int ch = (unsigned char)s[i]; if (kb_chat && r == 2 && wmodo != 2 && ch == '_') ch = 0xF1;   // ñ en el teclado del chat
+      if (wmodo == 1 && ch >= 'a' && ch <= 'z') ch -= 32; if (wmodo == 1 && ch == 0xF1) ch = 0xD1;
+      k[n] = (Tecla){x + i * 48, y0 + r * h, 48, ch, ""};
+      if (ch >= 0x80) { k[n].l[0] = 0xC0 | (ch >> 6); k[n].l[1] = 0x80 | (ch & 63); } else k[n].l[0] = ch; n++; }
     if (r == 3) { k[n] = (Tecla){408, y0 + r * h, 72, -2, "Borrar"}; n++; }
   }
   int y = y0 + 4 * h;
-  k[n++] = (Tecla){0, y, 96, -3, ""}; snprintf(k[n - 1].l, 12, "%s", wmodo == 2 ? "abc" : "?123");
-  k[n++] = (Tecla){96, y, 192, ' ', "Espacio"}; k[n++] = (Tecla){288, y, 48, '.', "."}; k[n++] = (Tecla){336, y, 144, -5, "Conectar"};
+  k[n++] = (Tecla){0, y, 72, -3, ""}; snprintf(k[n - 1].l, 12, "%s", wmodo == 2 ? "abc" : "?123");
+  k[n++] = (Tecla){72, y, 48, ',', ","}; k[n++] = (Tecla){120, y, 168, ' ', "Espacio"}; k[n++] = (Tecla){288, y, 48, '.', "."};
+  k[n++] = (Tecla){336, y, 144, -5, ""}; snprintf(k[n - 1].l, 12, "%s", kb_chat ? "Enviar" : "Conectar");
   return n;
 }
 static void dibujar_wifi(void) {
   char t[128], s[40], ip[20], m[96]; int oc;
   gfx_clear(0, 0, 0);
   wifi_estado(s, sizeof s, ip, sizeof ip, m, sizeof m, &oc);
+  kb_chat = 0;
   if (wteclado) {   // ---- escribir la contrasena
     text(20, 16, F_BIG, 80, 200, 255, "Contraseña");
     snprintf(t, sizeof t, "Red: %s", streamer ? "(oculta)" : wsel); recortar(t, 44); text(20, 60, F_SML, 200, 200, 200, t);
@@ -648,6 +656,7 @@ static void dibujar_wifi(void) {
   }
 }
 static void toque_wifi(int tx, int ty, int *salir_pantalla) {
+  kb_chat = 0;
   if (wteclado) {
     if (!streamer && dentro((Caja){300, 196, 164, 44}, tx, ty)) { wver = !wver; return; }
     if (dentro((Caja){20, 330, 160, 56}, tx, ty)) { wteclado = 0; memset(wclave, 0, sizeof wclave); return; }
@@ -658,7 +667,7 @@ static void toque_wifi(int tx, int ty, int *salir_pantalla) {
       else if (c == -3) wmodo = wmodo == 2 ? 0 : 2;
       else if (c == -2) { if (n) wclave[n - 1] = 0; }
       else if (c == -5) { if (n >= 8) { wifi_conectar(wsel, wclave); memset(wclave, 0, sizeof wclave); wteclado = 0; } }
-      else if (n < 63) { wclave[n] = c; wclave[n + 1] = 0; if (wmodo == 1) wmodo = 0; }
+      else if (n < 63 && c < 0x80) { wclave[n] = c; wclave[n + 1] = 0; if (wmodo == 1) wmodo = 0; }
       return;
     }
     return;
@@ -685,6 +694,186 @@ static void toque_wifi(int tx, int ty, int *salir_pantalla) {
       else { snprintf(wsel, sizeof wsel, "%s", r->ssid); wteclado = 1; wmodo = 0; wver = 0; memset(wclave, 0, sizeof wclave); }
       return;
     } }
+}
+
+// ------------------------------------------------------------ pantalla "Chat con Claude" (Claude Code en la PC)
+// El TOS escribe al servidor; el puente de la PC (pc/tos-puente.mjs) ejecuta Claude Code en la carpeta del proyecto
+// y devuelve lo que Claude dice y hace. Mientras el chat esta abierto se consulta cada 2-5 s; cerrado, nada.
+#define NCHAT 160
+static struct { int id; char tipo; char txt[1520]; } chat_it[NCHAT]; static int nchat_it;
+static char chat_proy[44], chat_proys[16][44], chat_buf[1200]; static int chat_nproys, chat_proy_ocup[16];
+static volatile int chat_activo, chat_desde, chat_ocupado, chat_puente = -1, chat_espera;
+static int chat_scroll, chat_elegir, chat_teclado, chat_nueva;
+static pthread_mutex_t mxch = PTHREAD_MUTEX_INITIALIZER;
+static void chat_agregar(int id, char tipo, const char *t) {
+  if (nchat_it == NCHAT) { memmove(chat_it, chat_it + 1, sizeof chat_it[0] * (NCHAT - 1)); nchat_it--; }
+  chat_it[nchat_it].id = id; chat_it[nchat_it].tipo = tipo; snprintf(chat_it[nchat_it].txt, sizeof chat_it[0].txt, "%s", t); nchat_it++;
+}
+static void *hilo_chat(void *arg) {
+  (void)arg;
+  while (chat_activo) {
+    char ruta[160]; unsigned char *b; size_t n; char err[96]; int espera = 5;
+    pthread_mutex_lock(&mxch); snprintf(ruta, sizeof ruta, "/api/chat?proyecto=%s&desde=%d", chat_proy, chat_desde); pthread_mutex_unlock(&mxch);
+    for (char *p = ruta; *p; p++) if (*p == ' ') *p = '+';
+    int code = https_get_auth(servidor, ruta, getenv("TABLERO_CLAVE"), &b, &n, 200000, err, sizeof err);
+    if (code == 200) {
+      pthread_mutex_lock(&mxch); chat_nproys = 0;
+      for (char *l = strtok((char *)b, "\n"); l; l = strtok(0, "\n")) {
+        if (l[0] == 'B' && l[1] == '|') chat_puente = atoi(l + 2);
+        else if (l[0] == 'I' && l[1] == '|') espera = atoi(l + 2);
+        else if (l[0] == 'P' && l[1] == '|' && chat_nproys < 16) { char *z = strrchr(l, '|'); if (z) { *z = 0; snprintf(chat_proys[chat_nproys], 44, "%s", l + 2); chat_proy_ocup[chat_nproys++] = atoi(z + 1); } }
+        else if (l[0] == 'T' && l[1] == '|') { int id = atoi(l + 2); char *t = strchr(l + 2, '|'); if (t && id > chat_desde) { chat_agregar(id, t[1], t + 3); chat_desde = id; } }
+      }
+      chat_ocupado = 0; for (int i = 0; i < chat_nproys; i++) if (!strcmp(chat_proys[i], chat_proy)) chat_ocupado = chat_proy_ocup[i];
+      pthread_mutex_unlock(&mxch);
+    } else chat_puente = -2;
+    free(b);
+    if (espera < 2) espera = 2;
+    for (int i = 0; i < espera * 10 && chat_activo && !chat_espera; i++) usleep(100000);
+    chat_espera = 0;
+  }
+  return 0;
+}
+static void chat_abrir(const char *proy) {
+  pthread_mutex_lock(&mxch);
+  if (proy && strcmp(proy, chat_proy)) { snprintf(chat_proy, sizeof chat_proy, "%s", proy); nchat_it = 0; chat_desde = 0; chat_scroll = 0; }
+  pthread_mutex_unlock(&mxch);
+  chat_elegir = !chat_proy[0]; chat_teclado = 0;
+  if (!chat_activo) { chat_activo = 1; pthread_t t; pthread_create(&t, 0, hilo_chat, 0); pthread_detach(t); } else chat_espera = 1;
+}
+static void *hilo_chat_enviar(void *arg) {
+  char *c = arg; unsigned char *b; size_t n; char err[96];
+  int code = https_post_auth(servidor, "/api/chat", getenv("TABLERO_CLAVE"), "text/plain", (unsigned char *)c, strlen(c), &b, &n, 4096, err, sizeof err);
+  if (code != 200) { pthread_mutex_lock(&mxch); chat_agregar(chat_desde, 'E', code < 0 ? "No se pudo enviar: sin conexión" : "El servidor no aceptó el mensaje"); pthread_mutex_unlock(&mxch); }
+  free(b); free(c); chat_espera = 1; return 0;
+}
+static void chat_enviar(const char *tipo, const char *texto) {
+  if (!chat_proy[0]) return;
+  size_t L = strlen(tipo) + strlen(chat_proy) + strlen(texto) + 4; char *c = malloc(L);
+  snprintf(c, L, "%s\n%s\n%s", tipo, chat_proy, texto); chat_scroll = 0;
+  pthread_t t; pthread_create(&t, 0, hilo_chat_enviar, c); pthread_detach(t);
+}
+static Caja b_cproy = {300, 12, 164, 44}, b_crap[4] = {{10, 604, 110, 48}, {128, 604, 110, 48}, {246, 604, 110, 48}, {364, 604, 106, 48}};
+static Caja b_csube = {10, 730, 70, 56}, b_cbaja = {86, 730, 70, 56}, b_cescribir = {162, 730, 170, 56}, b_cvolver = {338, 730, 132, 56};
+static const char *RAPIDO[4] = {"Sí, hazlo", "Continúa", "Detener", "Nueva"};
+// lineas ya envueltas para dibujar
+typedef struct { char t[64]; int r, g, b, br, bg, bb; } LineaChat;
+static int chat_lineas(LineaChat *L, int max) {
+  int n = 0;
+  pthread_mutex_lock(&mxch);
+  for (int i = 0; i < nchat_it && n < max; i++) {
+    char tx[1600]; int r = 230, g = 230, b = 230, br = 0, bg = 0, bb = 0; const char *t = chat_it[i].txt;
+    switch (chat_it[i].tipo) {
+      case 'U': snprintf(tx, sizeof tx, "Tú: %s", t); r = 160; g = 210; b = 255; br = 66; bg = 165; bb = 245; break;
+      case 'A': snprintf(tx, sizeof tx, "%s", t); br = 217; bg = 119; bb = 87; break;
+      case 'H': { const char *d = strchr(t, '|'); snprintf(tx, sizeof tx, "  » %.*s%s%s", d ? (int)(d - t) : (int)strlen(t), t, d && d[1] ? " · " : "", d ? d + 1 : ""); r = g = b = 140; break; }
+      case 'R': { char ok[8] = "", c[16] = "", s[16] = ""; sscanf(t, "%7[^|]|%15[^|]|%15s", ok, c, s);
+        snprintf(tx, sizeof tx, "  %s · %s s · $%s", strcmp(ok, "ok") ? "Terminó con error" : "Listo", s, c); r = strcmp(ok, "ok") ? 239 : 102; g = strcmp(ok, "ok") ? 83 : 187; b = strcmp(ok, "ok") ? 80 : 106; break; }
+      case 'S': snprintf(tx, sizeof tx, "  %s", t); r = g = b = 130; break;
+      default: snprintf(tx, sizeof tx, "  %s", t); r = 239; g = 83; b = 80; break;
+    }
+    // envolver a 43 columnas respetando los saltos (\r)
+    const char *p = tx;
+    while (*p && n < max) {
+      int lim = 43, k = 0, ult_esp = -1, cols = 0;
+      while (p[k] && p[k] != '\r' && cols < lim) { if (p[k] == ' ') ult_esp = k; if (((unsigned char)p[k] & 0xC0) != 0x80) cols++; k++; }
+      if (p[k] && p[k] != '\r' && ult_esp > 10) k = ult_esp;
+      L[n] = (LineaChat){"", r, g, b, br, bg, bb}; snprintf(L[n].t, sizeof L[n].t, "%.*s", k, p); n++;
+      p += k; while (*p == ' ') p++; if (*p == '\r') p++;
+    }
+    char sig = i + 1 < nchat_it ? chat_it[i + 1].tipo : 0, yo = chat_it[i].tipo;
+    int pegado = (yo == 'H' || yo == 'S') && (sig == 'H' || sig == 'S' || sig == 'R');   // pasos seguidos: sin linea en blanco
+    if (!pegado && n < max) { L[n] = (LineaChat){"", 0, 0, 0, 0, 0, 0}; n++; }   // espacio entre mensajes
+  }
+  pthread_mutex_unlock(&mxch);
+  return n;
+}
+static void dibujar_chat(void) {
+  char t[160];
+  gfx_clear(0, 0, 0);
+  kb_chat = 1;
+  if (chat_teclado) {   // ---- escribir un mensaje
+    text(20, 16, F_BIG, 80, 200, 255, chat_nueva ? "Conversación nueva" : "Mensaje");
+    snprintf(t, sizeof t, "para Claude en %s", streamer ? "el proyecto" : chat_proy); recortar(t, 44); text(20, 56, F_SML, 150, 150, 150, t);
+    rect(14, 84, 452, 258, 22, 22, 26); frame(14, 84, 452, 258, 2, 66, 165, 245);
+    // ultimas 10 lineas del texto, envuelto a 42 columnas
+    int len = strlen(chat_buf), ini[64], nl = 0; for (int i = 0; i < len && nl < 64; ) { ini[nl++] = i; int cols = 0; while (i < len && cols < 42) { if (((unsigned char)chat_buf[i] & 0xC0) != 0x80) cols++; i++; } }
+    if (!nl) ini[nl++] = 0;
+    int desde = nl > 10 ? nl - 10 : 0, yy = 94;
+    for (int i = desde; i < nl; i++) { int fin = i + 1 < nl ? ini[i + 1] : len; snprintf(t, sizeof t, "%.*s", fin - ini[i], chat_buf + ini[i]); text(24, yy, F_SML, 240, 240, 240, t);
+      if (i == nl - 1) rect(24 + text_w(F_SML, t) + 1, yy, 2, 20, 66, 165, 245); yy += 24; }
+    boton((Caja){14, 352, 150, 52}, "Cancelar", 0);
+    snprintf(t, sizeof t, "%d / 1000", len); text(W - 20 - text_w(F_SML, t), 368, F_SML, 130, 130, 130, t);
+    Tecla k[48]; int nk = teclas(k);
+    for (int i = 0; i < nk; i++) { Caja c = {k[i].x + 2, k[i].y + 2, k[i].w - 4, 58}; boton(c, k[i].l, (k[i].c == -1 && wmodo == 1) || (k[i].c == -3 && wmodo == 2)); }
+    return;
+  }
+  snprintf(t, sizeof t, "%s", !chat_proy[0] ? "Chat" : streamer ? "Proyecto" : chat_proy); recortar(t, 16); text(20, 16, F_BIG, 80, 200, 255, t);
+  boton(b_cproy, "Proyectos", 0);
+  if (chat_puente == 0) snprintf(t, sizeof t, "PC desconectada: abre el puente en tu PC");
+  else if (chat_puente == -2) snprintf(t, sizeof t, "Sin conexión con el servidor");
+  else if (chat_puente < 0) snprintf(t, sizeof t, "Conectando...");
+  else snprintf(t, sizeof t, "PC conectada · %s", chat_ocupado ? "Claude está trabajando..." : "Claude espera tu mensaje");
+  int ok = chat_puente == 1; text(20, 60, F_SML, ok ? (chat_ocupado ? 66 : 102) : 239, ok ? (chat_ocupado ? 165 : 187) : 83, ok ? (chat_ocupado ? 245 : 106) : 80, t);
+  static LineaChat L[700]; int n = chat_lineas(L, 700), vis = 22;
+  int maxs = n > vis ? n - vis : 0; if (chat_scroll > maxs) chat_scroll = maxs;
+  int ini = n - vis - chat_scroll; if (ini < 0) ini = 0;
+  if (!n) text(20, 120, F_SML, 130, 130, 130, chat_proy[0] ? "Escribe un mensaje: Claude trabaja en tu PC" : "Elige un proyecto");
+  for (int i = ini, yy = 92; i < n && i < ini + vis; i++, yy += 22) {
+    if (L[i].br || L[i].bg || L[i].bb) rect(14, yy, 4, 22, L[i].br, L[i].bg, L[i].bb);
+    text(24, yy + 1, F_SML, L[i].r, L[i].g, L[i].b, L[i].t);
+  }
+  if (chat_scroll) { snprintf(t, sizeof t, "(%d líneas más abajo)", chat_scroll); text(W - 20 - text_w(F_SML, t), 578, F_SML, 255, 200, 80, t); }
+  for (int i = 0; i < 4; i++) boton(b_crap[i], RAPIDO[i], 0);
+  boton(b_csube, "Subir", 0); boton(b_cbaja, "Bajar", 0); boton(b_cescribir, "Escribir", 0); boton(b_cvolver, "Volver", 0);
+  if (chat_elegir) {   // ---- elegir proyecto
+    rect(20, 80, 440, 520, 26, 26, 34); frame(20, 80, 440, 520, 2, 66, 165, 245);
+    text(40, 96, F_BIG, 255, 255, 255, "Proyectos de la PC");
+    pthread_mutex_lock(&mxch);
+    if (!chat_nproys) text(40, 150, F_SML, 150, 150, 150, chat_puente == 0 ? "La PC no está conectada" : "Esperando la lista...");
+    for (int i = 0; i < chat_nproys && i < 8; i++) {
+      Caja c = {36, 140 + i * 56, 408, 50}; boton(c, streamer ? alias(chat_proys[i]) : chat_proys[i], !strcmp(chat_proys[i], chat_proy));
+      if (chat_proy_ocup[i]) text(c.x + c.w - 14 - text_w(F_SML, "trabajando"), c.y + 15, F_SML, 66, 165, 245, "trabajando");
+    }
+    pthread_mutex_unlock(&mxch);
+  }
+}
+static void toque_chat(int tx, int ty, int *salir) {
+  kb_chat = 1;
+  if (chat_teclado) {
+    if (dentro((Caja){14, 352, 150, 52}, tx, ty)) { chat_teclado = 0; return; }
+    Tecla k[48]; int nk = teclas(k);
+    for (int i = 0; i < nk; i++) if (tx >= k[i].x && tx < k[i].x + k[i].w && ty >= k[i].y && ty < k[i].y + 62) {
+      int n = strlen(chat_buf), c = k[i].c;
+      if (c == -1) wmodo = wmodo == 1 ? 0 : 1;
+      else if (c == -3) wmodo = wmodo == 2 ? 0 : 2;
+      else if (c == -2) { if (n) { n--; while (n && ((unsigned char)chat_buf[n] & 0xC0) == 0x80) n--; chat_buf[n] = 0; } }
+      else if (c == -5) { if (n) { chat_enviar(chat_nueva ? "nueva" : "mensaje", chat_buf); chat_buf[0] = 0; chat_teclado = 0; } }
+      else if (n < 1000) {
+        if (c >= 0x80) { chat_buf[n] = 0xC0 | (c >> 6); chat_buf[n + 1] = 0x80 | (c & 63); chat_buf[n + 2] = 0; } else { chat_buf[n] = c; chat_buf[n + 1] = 0; }
+        if (wmodo == 1) wmodo = 0;
+      }
+      return;
+    }
+    return;
+  }
+  if (chat_elegir) {
+    pthread_mutex_lock(&mxch); char elegido[44] = "";
+    for (int i = 0; i < chat_nproys && i < 8; i++) if (dentro((Caja){36, 140 + i * 56, 408, 50}, tx, ty)) snprintf(elegido, sizeof elegido, "%s", chat_proys[i]);
+    pthread_mutex_unlock(&mxch);
+    if (elegido[0]) chat_abrir(elegido); else if (chat_proy[0]) chat_elegir = 0;
+    return;
+  }
+  if (dentro(b_cvolver, tx, ty)) { *salir = 1; return; }
+  if (dentro(b_cproy, tx, ty)) { chat_elegir = 1; return; }
+  if (dentro(b_csube, tx, ty)) { chat_scroll += 15; return; }
+  if (dentro(b_cbaja, tx, ty)) { chat_scroll = chat_scroll > 15 ? chat_scroll - 15 : 0; return; }
+  if (!chat_proy[0]) { chat_elegir = 1; return; }
+  if (dentro(b_cescribir, tx, ty)) { chat_teclado = 1; chat_nueva = 0; wmodo = 0; return; }
+  if (dentro(b_crap[0], tx, ty)) chat_enviar("mensaje", "Sí, adelante.");
+  else if (dentro(b_crap[1], tx, ty)) chat_enviar("mensaje", "Continúa.");
+  else if (dentro(b_crap[2], tx, ty)) chat_enviar("detener", "-");
+  else if (dentro(b_crap[3], tx, ty)) { chat_teclado = 1; chat_nueva = 1; wmodo = 0; }
 }
 
 // ------------------------------------------------------------ pantalla "Radio"
@@ -814,7 +1003,7 @@ int main(void) {
   }
   Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 104, 60}, b_consumo = {130, H - 150, 104, 60}, b_tema = {240, H - 150, 104, 60}, b_volver = {350, H - 150, 110, 60};
   Caja b_streamer = {300, 12, 164, 44};
-  int pantalla_tema = 0, confirmar = 0, pantalla_wifi = 0;   // confirmar: 1 apagar, 2 reiniciar
+  int pantalla_tema = 0, confirmar = 0, pantalla_wifi = 0, pantalla_chat = 0;   // confirmar: 1 apagar, 2 reiniciar
   Caja b_wifi = {20, H - 80, 140, 60}, b_reiniciar = {170, H - 80, 140, 60}, b_apagar = {320, H - 80, 140, 60}, b_si = {40, 430, 190, 70}, b_no = {250, 430, 190, 70};
   int pantalla_consumo = 0;
   Caja b_modo = {20, 496, W - 40, 54}, b_vmenos = {20, 560, 90, 54}, b_vmas = {W - 110, 560, 90, 54};
@@ -846,7 +1035,8 @@ int main(void) {
       else if (tecla == 254 || tecla == KEY_MENU || tecla == KEY_APPSELECT || tecla == KEY_COMPOSE) { captura_config(servidor, getenv("TABLERO_CLAVE")); captura_video(); }
       else if (tecla == KEY_BACK) {
         if (pantalla_wifi && (wteclado || wmenu >= 0)) { wteclado = 0; wmenu = -1; memset(wclave, 0, sizeof wclave); }
-        else { pantalla_mas = pantalla_consumo = pantalla_radio = pantalla_tema = pantalla_wifi = 0; confirmar = 0; }
+        else if (pantalla_chat && (chat_teclado || chat_elegir)) { chat_teclado = 0; chat_elegir = 0; }
+        else { pantalla_mas = pantalla_consumo = pantalla_radio = pantalla_tema = pantalla_wifi = pantalla_chat = 0; confirmar = 0; chat_activo = 0; }
       }
       else { snprintf(tecla_aviso, sizeof tecla_aviso, "Tecla %d sin uso", tecla); tecla_aviso_hasta = now + 2; }
       actividad = now; tecla = 0; ultimo_dibujo = 0;
@@ -885,6 +1075,9 @@ int main(void) {
       confirmar = 0; toque = 0;
     }
     if (!pantalla_mas) confirmar = 0;
+    if (toque && !bloqueado && pantalla_chat) {
+      int fuera = 0; toque_chat(tx, ty, &fuera); if (fuera) { pantalla_chat = 0; chat_activo = 0; } toque = 0;
+    }
     if (toque && !bloqueado && pantalla_wifi) {
       int fuera = 0; toque_wifi(tx, ty, &fuera); if (fuera) pantalla_wifi = 0; toque = 0;
     }
@@ -937,6 +1130,10 @@ int main(void) {
       else if (dentro(b_auto, tx, ty)) { ai = (ai + 1) % 5; guardar_en = now + 3; }
       else if (dentro(b_mas, tx, ty)) pantalla_mas = 1;
       else if (dentro(b_radio, tx, ty)) { pantalla_radio = 1; if (!nrad) pedir_radios(); }
+      else if (ty >= 130 && ty < 130 + 26 + 3 * 100) {   // seccion de Claude: abrir el chat
+        int i = (ty - 156) / 100; pantalla_chat = 1;
+        chat_abrir(ty >= 156 && i < 3 && !streamer && tarjeta_proy[i][0] ? tarjeta_proy[i] : 0);
+      }
     }
 
     // ---------------- revisar si Claude te necesita o fallo un despliegue (cuando llegan datos nuevos)
@@ -1066,6 +1263,7 @@ int main(void) {
 
 
     if (guardar_en && now >= guardar_en) { guardar_en = 0; guardar_ajustes(bi, ai); }
+    if (pantalla_chat) { dibujar_chat(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue; }
     if (pantalla_wifi) { dibujar_wifi(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue; }
     if (pantalla_tema) { dibujar_tema(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue; }
     if (pantalla_radio) {   // ---- radio por internet
@@ -1138,10 +1336,11 @@ int main(void) {
     // ---- Claude
     int y = 134 + oy;
     text(20 + ox, y, F_SML, 217, 119, 87, "CLAUDE CODE"); y += 26;
-    int nclaude = 0; memcpy(copia, d, sizeof copia);
+    int nclaude = 0; memcpy(copia, d, sizeof copia); for (int i = 0; i < 3; i++) tarjeta_proy[i][0] = 0;
     for (char *l = strtok(copia, "\n"); l && nclaude < 3; l = strtok(0, "\n")) {
       if (l[0] != 'C') continue;
       char *f[6]; if (campos(l, f, 6) < 6) continue;
+      snprintf(tarjeta_proy[nclaude], sizeof tarjeta_proy[0], "%s", f[1]);
       nclaude++;
       const char *et = "Iniciada"; int r = 120, g = 120, b = 120;
       if (!strcmp(f[2], "trabajando")) { et = "Trabajando"; r = 66; g = 165; b = 245; }

@@ -1,0 +1,8 @@
+{
+  "servidor": "https://tablero-os-servidor.vercel.app",
+  "clave": "PEGA_AQUI_TU_CLAVE_PC",
+  "carpeta": "C:\\Users\\TU_USUARIO\\Documents\\CLAUDE",
+  "proyectos": {
+    "tablero-os": "C:\\Users\\TU_USUARIO\\Documents\\CLAUDE\\tablero-os"
+  }
+}
