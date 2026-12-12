@@ -25,7 +25,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "29"
+#define APP_VERSION "30"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -277,6 +277,59 @@ static void pedir_consumo(int forzar) {
   if (consumo_estado == 1 || !servidor[0]) return;
   consumo_forzar = forzar; consumo_estado = 1; pthread_t t; pthread_create(&t, 0, hilo_consumo, 0); pthread_detach(t);
 }
+// ------------------------------------------------------------ modo streamer
+// Cuando esta activo, los datos se censuran apenas se copian para dibujar: nombres de proyecto -> "Proyecto A",
+// tareas, comandos, commits, preguntas, errores, WiFi e IP -> textos genericos. Los ids no se tocan (las
+// respuestas a Claude siguen funcionando). Asi ninguna pantalla, alarma ni captura puede mostrar el dato real.
+static volatile int streamer;
+static char alias_nom[16][48]; static int nalias;
+static const char *alias(const char *nom) {
+  static char out[16][24];
+  if (!nom[0]) return "";
+  for (int i = 0; i < nalias; i++) if (!strcmp(alias_nom[i], nom)) { snprintf(out[i], 24, "Proyecto %c", 'A' + i); return out[i]; }
+  if (nalias < 16) { int i = nalias++; snprintf(alias_nom[i], 48, "%s", nom); snprintf(out[i], 24, "Proyecto %c", 'A' + i); return out[i]; }
+  return "Proyecto";
+}
+static void censurar(char *buf, size_t tam) {
+  if (!streamer) return;
+  static char ent[8192], sal[8192]; snprintf(ent, sizeof ent, "%s", buf); int k = 0; sal[0] = 0;
+  for (char *l = strtok(ent, "\n"); l; l = strtok(0, "\n")) {
+    char *f[8]; int n = 0; f[n++] = l; for (char *p = l; *p && n < 8; p++) if (*p == '|') { *p = 0; f[n++] = p + 1; }
+    char lin[400];
+    if (l[0] == 'C' && n >= 6) {
+      const char *det = strcasestr(f[4], "permission") || strcasestr(f[4], "permiso") ? "Necesita tu permiso"
+                      : !strcmp(f[2], "espera") ? "Esperando tu respuesta" : !strcmp(f[2], "termino") ? "Tarea terminada" : "Trabajando en una tarea";
+      snprintf(lin, sizeof lin, "C|%s|%s|%s|%s|", alias(f[1]), f[2], f[3], det);
+      for (int i = 6; i < n; i++) { strncat(lin, "|", sizeof lin - strlen(lin) - 1); }
+    } else if (l[0] == 'V' && n >= 7) snprintf(lin, sizeof lin, "V|%s|%s|%s|%s|Despliegue|", alias(f[1]), f[2], f[3], f[4]);
+    else if (l[0] == 'P' && n >= 7) snprintf(lin, sizeof lin, "P|%s|%s|%s|%s|Detalle oculto (modo streamer)|%s", f[1], f[2], alias(f[3]), f[4], f[6]);
+    else if (l[0] == 'Q' && n >= 7) {
+      int no = 1; for (char *p = f[6]; *p; p++) if (*p == '~') no++;
+      char op[200] = ""; for (int i = 0; i < no && i < 4; i++) { char t[16]; snprintf(t, sizeof t, "%sOpción %d", i ? "~" : "", i + 1); strncat(op, t, sizeof op - strlen(op) - 1); }
+      snprintf(lin, sizeof lin, "Q|%s|%s|Pregunta oculta (modo streamer)|Pregunta|%s|%s", f[1], f[2], f[5], op);
+    } else if (l[0] == 'E' && n >= 2) snprintf(lin, sizeof lin, "E|Un servicio no respondió");
+    else { for (int i = 1; i < n; i++) f[i][-1] = '|'; snprintf(lin, sizeof lin, "%s", l); }
+    int L = strlen(lin); if (k + L + 2 >= (int)sizeof sal) break;
+    memcpy(sal + k, lin, L); sal[k + L] = '\n'; k += L + 1; sal[k] = 0;
+  }
+  snprintf(buf, tam, "%s", sal);
+}
+// consumo: proyectos de la pestana Claude y mensajes de error
+static void censurar_consumo(char *buf, size_t tam) {
+  if (!streamer) return;
+  static char ent[16384], sal[16384]; snprintf(ent, sizeof ent, "%s", buf); int k = 0;
+  for (char *l = strtok(ent, "\n"); l; l = strtok(0, "\n")) {
+    char lin[300];
+    if (l[0] == 'J') { char *a = strchr(l, '|'), *b = a ? strchr(a + 1, '|') : 0, *c = b ? strchr(b + 1, '|') : 0;
+      if (c) { *b = 0; *c = 0; snprintf(lin, sizeof lin, "%s|%s|%s", l, consumo_pestana ? alias(b + 1) : b + 1, c + 1); } else snprintf(lin, sizeof lin, "%s", l); }
+    else if (l[0] == 'U' && strstr(l, "Contexto · ")) { char *p = strstr(l, "Contexto · ") + strlen("Contexto · "), *z = strchr(p, '|');
+      char nom[48]; snprintf(nom, sizeof nom, "%.*s", z ? (int)(z - p) : (int)strlen(p), p); *p = 0; snprintf(lin, sizeof lin, "%s%s%s", l, alias(nom), z ? z : ""); }
+    else if (l[0] == 'E' && !strstr(l, "Sin conexión") && !strstr(l, "Aún no hay")) snprintf(lin, sizeof lin, "E|No disponible en este momento");
+    else snprintf(lin, sizeof lin, "%s", l);
+    int L = strlen(lin); if (k + L + 2 >= (int)sizeof sal) break; memcpy(sal + k, lin, L); sal[k + L] = '\n'; k += L + 1;
+  }
+  sal[k] = 0; snprintf(buf, tam, "%s", sal);
+}
 // numeros legibles: 382200 -> "382 mil", 0.2184 horas -> "13 min"
 static void cifra(double v, const char *unidad, char *out, int n) {
   char u[24]; snprintf(u, sizeof u, "%s", unidad);
@@ -295,6 +348,7 @@ static struct { char nom[44], uni[20]; double cant, lim, costo; double dia[14]; 
 static int nserv, serv_sel; static char cons_desde[12], cons_hasta[12], cons_titulo[32] = "Por proyecto", cons_nota[100], cons_tit[40]; static int cons_edad;
 static void leer_consumo(void) {
   static char c[16384]; pthread_mutex_lock(&mxc); snprintf(c, sizeof c, "%s", consumo_txt); pthread_mutex_unlock(&mxc);
+  censurar_consumo(c, sizeof c);
   nserv = 0; consumo_err[0] = 0; cons_nota[0] = 0; cons_tit[0] = 0; snprintf(cons_titulo, sizeof cons_titulo, "Por proyecto");
   for (char *l = strtok(c, "\n"); l; l = strtok(0, "\n")) {
     char *f[7]; int k = 0; f[k++] = l; for (char *p = l; *p && k < 7; p++) if (*p == '|') { *p = 0; f[k++] = p + 1; }
@@ -436,6 +490,7 @@ static void flip(void) {
   }
   {   // avisos de captura o de teclas, abajo
     char t[96]; int c = 0; captura_aviso(t, sizeof t, &c);
+    if (streamer && c == 2) snprintf(t, sizeof t, "No se pudo subir");
     if (!t[0] && time(0) <= tecla_aviso_hasta) snprintf(t, sizeof t, "%s", tecla_aviso);
     if (t[0]) {
       int w = text_w(F_SML, t) + 32; if (w > W - 20) w = W - 20;
@@ -510,7 +565,7 @@ static void *hilo_guardar(void *arg) {
   free(b); free(cuerpo); return 0;
 }
 static void guardar_ajustes(int bi, int ai) {
-  char *c = malloc(96); snprintf(c, 96, "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d", tema_sel, fondo_sel, volumen, solo_vibrar, bi, ai);
+  char *c = malloc(96); snprintf(c, 96, "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d;s=%d", tema_sel, fondo_sel, volumen, solo_vibrar, bi, ai, streamer);
   memoria_guardar("ajustes.txt", c, strlen(c));
   if (!servidor[0]) { free(c); return; }
   pthread_t th; pthread_create(&th, 0, hilo_guardar, c); pthread_detach(th);
@@ -630,9 +685,9 @@ int main(void) {
   Caja b_brillo = {6, H - 62, 86, 50}, b_bloq = {98, H - 62, 92, 50}, b_auto = {196, H - 62, 116, 50}, b_radio = {318, H - 62, 74, 50}, b_mas = {398, H - 62, 76, 50};
   int pantalla_radio = 0;
   {   // ajustes guardados en la memoria del TOS (sin esperar al servidor)
-    char g[96]; int t = 0, fo = 0, v = volumen, m = 0, b = bi, au = ai;
-    if (memoria_leer("ajustes.txt", g, sizeof g, 0) > 0 && sscanf(g, "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d", &t, &fo, &v, &m, &b, &au) >= 2) {
-      ajustes_aplicados = 1;
+    char g[96]; int t = 0, fo = 0, v = volumen, m = 0, b = bi, au = ai, st = 0;
+    if (memoria_leer("ajustes.txt", g, sizeof g, 0) > 0 && sscanf(g, "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d;s=%d", &t, &fo, &v, &m, &b, &au, &st) >= 2) {
+      ajustes_aplicados = 1; streamer = st ? 1 : 0;
       if (t >= 0 && t < NTEMAS && fo >= 0 && fo < NFONDOS) { tema_sel = t; fondo_sel = fo; tema_aplicar(t, fo); }
       if (v >= 1 && v <= 10) { volumen = v; radio_volumen(v); }
       solo_vibrar = m ? 1 : 0;
@@ -641,6 +696,7 @@ int main(void) {
     }
   }
   Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 104, 60}, b_consumo = {130, H - 150, 104, 60}, b_tema = {240, H - 150, 104, 60}, b_volver = {350, H - 150, 110, 60};
+  Caja b_streamer = {300, 12, 164, 44};
   int pantalla_tema = 0, confirmar = 0;   // confirmar: 1 apagar, 2 reiniciar
   Caja b_reiniciar = {20, H - 80, 214, 60}, b_apagar = {246, H - 80, 214, 60}, b_si = {40, 430, 190, 70}, b_no = {250, 430, 190, 70};
   int pantalla_consumo = 0;
@@ -656,7 +712,7 @@ int main(void) {
     int tx = -1, ty = -1, down, toque = touch_poll(&tx, &ty, &down), tecla = boton_leer();
 
     // ---------------- solicitud pendiente de Claude (permiso o pregunta)
-    { static char dp[8192]; pthread_mutex_lock(&mx); memcpy(dp, datos, sizeof dp); pthread_mutex_unlock(&mx); leer_pendiente(dp); }
+    { static char dp[8192]; pthread_mutex_lock(&mx); memcpy(dp, datos, sizeof dp); pthread_mutex_unlock(&mx); censurar(dp, sizeof dp); leer_pendiente(dp); }
     if (pend_id[0] && strcmp(pend_id, visto_id)) {          // llego una nueva: despertar y sonar
       snprintf(visto_id, sizeof visto_id, "%s", pend_id); q_actual = 0; memset(q_sel, 0, sizeof q_sel);
       snprintf(alarma_proy, sizeof alarma_proy, "%s", pend_proy);
@@ -739,6 +795,7 @@ int main(void) {
     }
     if (toque && !bloqueado && pantalla_mas) {
       if (dentro(b_buscar, tx, ty) && act_fase != ACT_REVISANDO && act_fase != ACT_DESCARGANDO && act_fase != ACT_VERIFICANDO) { act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub..."); pthread_t t; pthread_create(&t, 0, hilo_actualizar, 0); pthread_detach(t); }
+      else if (dentro(b_streamer, tx, ty)) { streamer = !streamer; guardar_en = now + 3; }
       else if (dentro(b_reiniciar, tx, ty)) confirmar = 2;
       else if (dentro(b_apagar, tx, ty)) confirmar = 1;
       else if (dentro(b_probar, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
@@ -761,14 +818,15 @@ int main(void) {
     // ---------------- revisar si Claude te necesita o fallo un despliegue (cuando llegan datos nuevos)
     char d[8192], av[96]; time_t dt;
     pthread_mutex_lock(&mx); memcpy(d, datos, sizeof d); snprintf(av, sizeof av, "%s", aviso); dt = datos_t; pthread_mutex_unlock(&mx);
+    if (streamer && av[0]) snprintf(av, sizeof av, "sin conexión");
     int edad = dt ? (int)(now - dt) : 0;
     if (dt && dt != datos_vistos) {
       datos_vistos = dt; char copia[8192]; memcpy(copia, d, sizeof copia);
       for (char *l = strtok(copia, "\n"); l; l = strtok(0, "\n")) {
         char *f[7]; int nf = campos(l, f, 7);
         if (l[0] == 'A' && nf >= 2 && !ajustes_aplicados) {
-          ajustes_aplicados = 1; int t = 0, fo = 0, v = volumen, m = solo_vibrar, b = bi, au = ai;
-          sscanf(f[1], "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d", &t, &fo, &v, &m, &b, &au);
+          ajustes_aplicados = 1; int t = 0, fo = 0, v = volumen, m = solo_vibrar, b = bi, au = ai, st = streamer;
+          sscanf(f[1], "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d;s=%d", &t, &fo, &v, &m, &b, &au, &st); streamer = st ? 1 : 0;
           if (t >= 0 && t < NTEMAS && fo >= 0 && fo < NFONDOS && (t != tema_sel || fo != fondo_sel)) { tema_sel = t; fondo_sel = fo; tema_aplicar(t, fo); }
           if (v >= 1 && v <= 10) { volumen = v; radio_volumen(v); }
           solo_vibrar = m ? 1 : 0;
@@ -781,7 +839,7 @@ int main(void) {
           int nuevo = strcmp(f[2], "espera") == 0 && (prev ? strcmp(prev, "espera") != 0 : (primera_carga ? atoi(f[3]) < 120 : 1));
           if (nuevo && !datos_de_memoria) {
             int permiso = strcasestr(f[4], "permission") || strcasestr(f[4], "permiso");
-            snprintf(alarma_proy, sizeof alarma_proy, "%s", f[1]);
+            snprintf(alarma_proy, sizeof alarma_proy, "%s", streamer ? alias(f[1]) : f[1]);
             snprintf(alarma_txt, sizeof alarma_txt, "%s", permiso ? "Claude necesita tu permiso" : "Claude espera tu respuesta");
             alarma_fuerte = permiso; alarma_on = 1; alarma_desde = now; actividad = now;
             if (bloqueado) { bloqueado = 0; ahorro(0); pantalla(1); gfx_backlight(brillos[bi]); }
@@ -790,7 +848,7 @@ int main(void) {
           char k[80]; snprintf(k, sizeof k, "v:%s:%ld", f[1], (long)(now - edad - atoi(f[4])) / 30);
           const char *prev = antes(k, f[2]);
           if (!primera_carga && !prev && !strcmp(f[2], "ERROR") && atoi(f[4]) < 600) {
-            snprintf(alarma_proy, sizeof alarma_proy, "%s", f[1]); snprintf(alarma_txt, sizeof alarma_txt, "Falló un despliegue en Vercel");
+            snprintf(alarma_proy, sizeof alarma_proy, "%s", streamer ? alias(f[1]) : f[1]); snprintf(alarma_txt, sizeof alarma_txt, "Falló un despliegue en Vercel");
             alarma_fuerte = 0; alarma_on = 1; alarma_desde = now; actividad = now;
             if (bloqueado) { bloqueado = 0; ahorro(0); pantalla(1); gfx_backlight(brillos[bi]); }
           }
@@ -798,6 +856,7 @@ int main(void) {
       }
       primera_carga = 0;
     }
+    censurar(d, sizeof d);   // modo streamer: de aqui en adelante solo se dibujan datos censurados
     if (alarma_on && alarma_fuerte && now - alarma_desde > 180) alarma_on = 0;   // como maximo 3 minutos
     radio_callar = alarma_on;
 
@@ -896,7 +955,10 @@ int main(void) {
     if (pantalla_mas) {   // ---- pantalla de sistema y actualizaciones
       char v[96], w[64], ip[32], updb[96], base[32]; int carg, bat = bateria(&carg);
       leer_estado("wifi", w, sizeof w); leer_estado("ip", ip, sizeof ip); leer_estado("actualizacion", updb, sizeof updb); leer_estado("base", base, sizeof base);
+      if (streamer) { snprintf(w, sizeof w, "%s", w[0] ? "conectado" : "sin conexión"); snprintf(ip, sizeof ip, "oculta"); if (strchr(updb, '/') || strchr(updb, '.')) snprintf(updb, sizeof updb, "(oculto)"); }
       text(20, 20, F_BIG, 80, 200, 255, "Sistema");
+      boton(b_streamer, streamer ? "Streamer: SÍ" : "Streamer: NO", streamer);
+      if (streamer) frame(b_streamer.x, b_streamer.y, b_streamer.w, b_streamer.h, 2, 239, 83, 80);
       int yy = 70;
       snprintf(v, sizeof v, "App v%s · Base %s", APP_VERSION, base); text(20, yy, F_SML, 230, 230, 230, v); yy += 26;
       snprintf(v, sizeof v, "WiFi %s · IP %s", w, ip); recortar(v, 44); text(20, yy, F_SML, 230, 230, 230, v); yy += 26;
