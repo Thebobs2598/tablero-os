@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "17"
+#define APP_VERSION "18"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -84,6 +84,7 @@ static void *hilo_actualizar(void *arg) { (void)arg; actualizar_ahora(); return 
 
 // respuesta del TOS a una solicitud de Claude (se envia en un hilo aparte para no trabar la pantalla)
 static char resp_cuerpo[256], resp_id[24];
+static volatile int refrescar;
 static volatile int resp_estado;   // 0 nada, 1 enviando, 2 enviado, 3 error
 static void *hilo_responder(void *arg) {
   (void)arg; unsigned char *b; size_t n; char err[96];
@@ -91,6 +92,7 @@ static void *hilo_responder(void *arg) {
   int code = https_post_auth(servidor, "/api/responder", clave, "application/json", (unsigned char *)resp_cuerpo, strlen(resp_cuerpo), &b, &n, 4096, err, sizeof err);
   free(b);
   resp_estado = code == 200 ? 2 : 3;
+  refrescar = 1;   // pedir el estado de nuevo enseguida
   return 0;
 }
 static void responder(const char *id, const char *cuerpo_json) {
@@ -100,7 +102,7 @@ static void responder(const char *id, const char *cuerpo_json) {
 
 static void *hilo_red(void *arg) {
   (void)arg;
-  char err[96], ver[24] = "0", ruta[96]; time_t cfg_t = 0;
+  char err[96]; time_t cfg_t = 0; int intervalo = 20;
   const char *clave = getenv("TABLERO_CLAVE");
   while (!salir) {
     unsigned char *b; size_t n;
@@ -115,20 +117,20 @@ static void *hilo_red(void *arg) {
     if (!clave || !clave[0]) snprintf(msg, sizeof msg, "Falta la clave del telefono (base)");
     else if (!servidor[0] || !strcmp(servidor, "pendiente")) snprintf(msg, sizeof msg, "Falta configurar el servidor de estado");
     else {
-      // espera hasta 25 s a que haya novedades: las solicitudes de Claude llegan al instante
-      snprintf(ruta, sizeof ruta, "/api/estado?v=%s&esperar=25", ver);
-      int code = https_get_auth(servidor, ruta, clave, &b, &n, 12000, err, sizeof err);
+      // el servidor dice cada cuanto volver a preguntar: 5 s si Claude esta activo, 30 s si no (asi se gasta poco)
+      int code = https_get_auth(servidor, "/api/estado", clave, &b, &n, 12000, err, sizeof err);
       if (code == 200) {
-        char *nv = strstr((char *)b, "N|"); if (nv) sscanf(nv + 2, "%23[^\n]", ver);
+        char *iv = strstr((char *)b, "I|"); if (iv) { int s = atoi(iv + 2); if (s >= 3 && s <= 120) intervalo = s; }
         pthread_mutex_lock(&mx); snprintf(datos, sizeof datos, "%s", (char *)b); datos_t = time(0); aviso[0] = 0; pthread_mutex_unlock(&mx);
-        free(b); continue;   // pedir de nuevo enseguida
       } else if (code == 401) snprintf(msg, sizeof msg, "El servidor rechazo la clave");
       else if (code < 0) snprintf(msg, sizeof msg, "Red: %.60s", err);
       else snprintf(msg, sizeof msg, "Servidor respondio %d", code);
       free(b);
     }
     if (msg[0]) { pthread_mutex_lock(&mx); snprintf(aviso, sizeof aviso, "%s", msg); pthread_mutex_unlock(&mx); }
-    for (int i = 0; i < 5 && !salir; i++) sleep(1);   // tras un error, reintentar en 5 s
+    int espera = msg[0] ? 10 : intervalo;
+    for (int i = 0; i < espera * 4 && !salir && !refrescar; i++) usleep(250000);
+    refrescar = 0;
   }
   return 0;
 }

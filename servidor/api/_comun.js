@@ -29,6 +29,7 @@ export const sinRutas = (s) => String(s || '')
   .replace(/(?:[a-z]:)?(?:[\\/][^\s"'\\/]+)+[\\/]?/gi, (m) => base(m));
 
 export function cuerpo(req) { return typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}; }
-// cada cambio sube la "version" para que el TOS (que espera cambios) se entere al instante
-export const cambio = () => redis('INCR', 'ver');
+// Todo el estado vive en UN solo hash de Redis ("tos") para que el TOS lo lea con un unico comando:
+//   s:<sesion> -> estado de la sesion de Claude    t:<sesion> -> ultima tarea    p:<id> -> solicitud pendiente
+export const HASH = 'tos';
 export const dormir = (ms) => new Promise((r) => setTimeout(r, ms));

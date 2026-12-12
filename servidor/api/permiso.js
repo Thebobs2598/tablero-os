@@ -4,7 +4,7 @@
 // Espera la respuesta hasta ~50 s. Si nadie responde, devuelve vacio y Claude Code
 // muestra la pregunta normal en la PC (no se bloquea nada).
 import crypto from 'node:crypto';
-import { redis, autorizado, limpio, base, sinRutas, cuerpo, cambio, dormir } from './_comun.js';
+import { redis, autorizado, limpio, base, sinRutas, cuerpo, dormir, HASH } from './_comun.js';
 import { herramienta } from './claude.js';
 
 const ESPERA_MS = 50000;
@@ -34,18 +34,17 @@ export default async function handler(req, res) {
       o: (q.options || []).slice(0, 4).map((o) => limpio(o.label, 40)),
     })) : [],
   };
-  await redis('HSET', 'pend', id, JSON.stringify(p));
-  await cambio();
+  await redis('HSET', HASH, `p:${id}`, JSON.stringify(p));
 
+  // revisar cada 2 s si el TOS respondio (unos 25 comandos como maximo por solicitud)
   let r = null;
   for (const fin = Date.now() + ESPERA_MS; Date.now() < fin;) {
+    await dormir(2000);
     r = await redis('GET', `resp:${id}`);
     if (r) break;
-    await dormir(800);
   }
-  await redis('HDEL', 'pend', id);
-  await redis('DEL', `resp:${id}`);
-  await cambio();
+  await redis('HDEL', HASH, `p:${id}`);
+  if (r) await redis('DEL', `resp:${id}`);
   if (!r) return res.status(200).end();   // sin respuesta: Claude Code pregunta en la PC como siempre
 
   const resp = JSON.parse(r);

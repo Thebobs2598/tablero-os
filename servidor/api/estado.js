@@ -1,15 +1,17 @@
-// Lo que lee el telefono: texto simple, una linea por elemento. Clave: CLAVE_TELEFONO.
-//   V|proyecto|estado|destino|segundos|mensaje|rama
-//   C|proyecto|estado|segundos|detalle|tarea
-//   P|id|tipo|proyecto|herramienta|detalle|segundos        (solicitud pendiente de Claude)
-//   Q|id|n|pregunta|encabezado|multi|opcion1~opcion2~...   (preguntas de esa solicitud)
-//   N|version                                              (cambia con cada novedad)
-// ?v=<version>&esperar=25: si no hay novedades espera hasta 25 s antes de responder
-import { redis, autorizado, limpio, dormir } from './_comun.js';
+// Lo que lee el TOS: texto simple, una linea por elemento. Clave: CLAVE_TELEFONO.
+//   I|segundos                                              cada cuanto conviene volver a preguntar
+//   P|id|tipo|proyecto|herramienta|detalle|segundos         solicitud pendiente de Claude
+//   Q|id|n|pregunta|encabezado|multi|opcion1~opcion2~...    preguntas de esa solicitud
+//   C|proyecto|estado|segundos|detalle|tarea                sesiones de Claude Code
+//   V|proyecto|estado|destino|segundos|mensaje|rama         despliegues de Vercel
+// Gasto: 1 comando de Redis por consulta; la lista de Vercel se guarda 30 s en memoria.
+import { redis, autorizado, limpio, HASH } from './_comun.js';
 
 const SEIS_HORAS = 6 * 3600 * 1000;
+let vercelCache = { t: 0, lineas: [] };
 
 async function vercel() {
+  if (Date.now() - vercelCache.t < 30000) return vercelCache.lineas;
   const token = process.env.VERCEL_TOKEN;
   if (!token) return ['E|Falta VERCEL_TOKEN'];
   const q = new URLSearchParams({ limit: '6' });
@@ -17,51 +19,45 @@ async function vercel() {
   const r = await fetch(`https://api.vercel.com/v6/deployments?${q}`, { headers: { Authorization: `Bearer ${token}` } });
   if (!r.ok) return [`E|Vercel respondio ${r.status}`];
   const j = await r.json();
-  return (j.deployments || []).map((d) => {
+  const lineas = (j.deployments || []).map((d) => {
     const m = d.meta || {};
-    const seg = Math.max(0, Math.round((Date.now() - (d.created || d.createdAt || Date.now())) / 1000));
-    return ['V', limpio(d.name, 40), limpio(d.state || d.readyState, 20), d.target === 'production' ? 'prod' : 'preview', seg,
-      limpio(m.githubCommitMessage || m.gitlabCommitMessage || m.bitbucketCommitMessage, 80), limpio(m.githubCommitRef || '', 30)].join('|');
+    return { creado: d.created || d.createdAt || Date.now(), l: ['V', limpio(d.name, 40), limpio(d.state || d.readyState, 20), d.target === 'production' ? 'prod' : 'preview',
+      '%S%', limpio(m.githubCommitMessage || m.gitlabCommitMessage || m.bitbucketCommitMessage, 80), limpio(m.githubCommitRef || '', 30)].join('|') };
   });
-}
-
-async function claude() {
-  const h = (await redis('HGETALL', 'claude')) || [];
-  const out = [], ahora = Date.now();
-  for (let i = 0; i < h.length; i += 2) {
-    const s = JSON.parse(h[i + 1]);
-    if (ahora - s.t > SEIS_HORAS) { await redis('HDEL', 'claude', h[i]); continue; }
-    out.push(s);
-  }
-  out.sort((a, b) => b.t - a.t);
-  return out.slice(0, 4).map((s) => ['C', limpio(s.proyecto, 30), s.estado, Math.round((ahora - s.t) / 1000), limpio(s.detalle, 70), limpio(s.tarea, 90)].join('|'));
-}
-
-async function pendientes() {
-  const h = (await redis('HGETALL', 'pend')) || [];
-  const out = [], ahora = Date.now();
-  const lista = [];
-  for (let i = 0; i < h.length; i += 2) lista.push(JSON.parse(h[i + 1]));
-  lista.sort((a, b) => a.t - b.t);
-  for (const p of lista.slice(0, 3)) {
-    out.push(['P', p.id, p.tipo, limpio(p.proyecto, 30), limpio(p.herramienta, 30), limpio(p.detalle, 150), Math.round((ahora - p.t) / 1000)].join('|'));
-    p.preguntas.forEach((q, n) => out.push(['Q', p.id, n, limpio(q.q, 160), limpio(q.h, 20), q.multi ? 1 : 0, q.o.map((o) => limpio(o, 40)).join('~')].join('|')));
-  }
-  return out;
+  vercelCache = { t: Date.now(), lineas };
+  return lineas;
 }
 
 export default async function handler(req, res) {
   if (!autorizado(req, 'CLAVE_TELEFONO')) return res.status(401).send('no autorizado');
-  const q = new URL(req.url, 'http://x').searchParams;
-  const esperar = Math.min(Number(q.get('esperar')) || 0, 25) * 1000, vista = q.get('v');
-  for (const fin = Date.now() + esperar; esperar && vista && Date.now() < fin;) {
-    if (String(await redis('GET', 'ver')) !== vista) break;
-    await dormir(1000);
+  const ahora = Date.now(), lineas = [], sesiones = [], pend = [], tareas = {}, viejas = [];
+  try {
+    const h = (await redis('HGETALL', HASH)) || [];
+    for (let i = 0; i < h.length; i += 2) {
+      const k = h[i], v = h[i + 1];
+      if (k.startsWith('t:')) tareas[k.slice(2)] = v;
+      else if (k.startsWith('p:')) pend.push(JSON.parse(v));
+      else if (k.startsWith('s:')) { const s = JSON.parse(v); if (ahora - s.t > SEIS_HORAS) viejas.push(k, `t:${k.slice(2)}`); else sesiones.push({ id: k.slice(2), ...s }); }
+    }
+    if (viejas.length) await redis('HDEL', HASH, ...viejas);
+  } catch (e) { lineas.push(`E|claude: ${limpio(e.message, 60)}`); }
+
+  // con actividad reciente de Claude, el TOS pregunta seguido (para no perder solicitudes); si no, cada 30 s
+  const activa = pend.length || sesiones.some((s) => s.estado !== 'termino' && ahora - s.t < 10 * 60 * 1000);
+  lineas.push(`I|${activa ? 5 : 30}`);
+
+  pend.sort((a, b) => a.t - b.t);
+  for (const p of pend.slice(0, 3)) {
+    lineas.push(['P', p.id, p.tipo, limpio(p.proyecto, 30), limpio(p.herramienta, 30), limpio(p.detalle, 150), Math.round((ahora - p.t) / 1000)].join('|'));
+    p.preguntas.forEach((q, n) => lineas.push(['Q', p.id, n, limpio(q.q, 160), limpio(q.h, 20), q.multi ? 1 : 0, q.o.map((o) => limpio(o, 40)).join('~')].join('|')));
   }
-  const lineas = [`N|${(await redis('GET', 'ver')) || 0}`];
-  for (const [nombre, f] of [['pendientes', pendientes], ['claude', claude], ['vercel', vercel]]) {
-    try { lineas.push(...(await f())); } catch (e) { lineas.push(`E|${nombre}: ${limpio(e.message, 60)}`); }
-  }
+  sesiones.sort((a, b) => b.t - a.t);
+  for (const s of sesiones.slice(0, 4))
+    lineas.push(['C', limpio(s.proyecto, 30), s.estado, Math.round((ahora - s.t) / 1000), limpio(s.detalle, 70), limpio(tareas[s.id], 90)].join('|'));
+
+  try { for (const v of await vercel()) lineas.push(v.l.replace('%S%', Math.max(0, Math.round((ahora - v.creado) / 1000)))); }
+  catch (e) { lineas.push(`E|vercel: ${limpio(e.message, 60)}`); }
+
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.send(lineas.join('\n') + '\n');
