@@ -9,7 +9,7 @@
 import { redis, autorizado, limpio, medido, diaLocal } from './_comun.js';
 
 const LEER = "local o={} for i,k in ipairs(KEYS) do o[i]=redis.call('HGETALL',k) end return o";
-const FUNCIONES = ['estado', 'claude', 'permiso', 'responder', 'consumo', 'medicion'];
+const FUNCIONES = ['estado', 'claude', 'permiso', 'responder', 'linea', 'consumo', 'consumo-claude', 'medicion'];
 
 async function calcular() {
   const dias = []; for (let i = 29; i >= 0; i--) dias.push(diaLocal(Date.now() - i * 86400000));
@@ -23,7 +23,7 @@ async function calcular() {
     { s: 'Tiempo en funciones', pre: 'ms:', u: 'Hours', lim: 0, f: 1 / 3600000 },
     { s: 'Instancias nuevas', pre: 'frio', u: 'arranques', lim: 0, f: 1 },
   ];
-  const out = [`R|${dias[0]}|${dias[29]}`, 'L|Por función', 'N|Solo el servidor de TOS. Vercel no da el consumo de toda la cuenta en Hobby.'];
+  const out = [`R|${dias[0]}|${dias[29]}`, 'L|Por función', 'T|Consumo de Vercel', 'N|Servidor TOS'];
   for (const x of serv) x.tot = porDia.reduce((s, h) => s + suma(h, x.pre), 0) * x.f;
   serv.sort((a, b) => (b.lim ? b.tot / b.lim : -1) - (a.lim ? a.tot / a.lim : -1));
   for (const x of serv) out.push(['U', x.s, +x.tot.toPrecision(6), x.u, x.lim, '0.00'].join('|'));
