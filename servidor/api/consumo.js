@@ -18,29 +18,41 @@ function limiteHobby(servicio, unidad) {
 }
 
 // La API de facturacion es por equipo. Las cuentas Hobby tambien tienen un equipo por defecto:
-// si no hay VERCEL_TEAM_ID, se busca en /v2/user (defaultTeamId) y luego en /v2/teams.
-let equipoCache = null;
-async function equipo(token) {
-  if (process.env.VERCEL_TEAM_ID) return process.env.VERCEL_TEAM_ID;
-  if (equipoCache) return equipoCache;
-  const h = { headers: { Authorization: `Bearer ${token}` } };
-  try { const u = await (await fetch('https://api.vercel.com/v2/user', h)).json(); equipoCache = u?.user?.defaultTeamId || null; } catch {}
-  if (!equipoCache) try { const t = await (await fetch('https://api.vercel.com/v2/teams?limit=1', h)).json(); equipoCache = t?.teams?.[0]?.id || null; } catch {}
-  return equipoCache;
+// se prueba VERCEL_TEAM_ID, luego defaultTeamId de /v2/user, luego los equipos de /v2/teams y al final sin equipo.
+let elegido = null;   // forma que funciono la ultima vez (por instancia)
+async function candidatos(token) {
+  const h = { headers: { Authorization: `Bearer ${token}` } }, c = [];
+  if (process.env.VERCEL_TEAM_ID) c.push({ teamId: process.env.VERCEL_TEAM_ID });
+  try { const u = await (await fetch('https://api.vercel.com/v2/user', h)).json();
+    if (u?.user?.defaultTeamId) c.push({ teamId: u.user.defaultTeamId }); } catch {}
+  try { const t = await (await fetch('https://api.vercel.com/v2/teams?limit=5', h)).json();
+    for (const x of t?.teams || []) { c.push({ teamId: x.id, plan: x.billing?.plan }); c.push({ slug: x.slug, plan: x.billing?.plan }); } } catch {}
+  c.push({});
+  const vistos = new Set(); return c.filter((x) => { const k = x.teamId || x.slug || '-'; if (vistos.has(k)) return false; vistos.add(k); return true; });
 }
 
 async function calcular() {
   const token = process.env.VERCEL_TOKEN;
   if (!token) return 'E|Falta VERCEL_TOKEN';
-  const hasta = new Date(), desde = new Date(Date.now() - 30 * 86400000);
-  const q = new URLSearchParams({ from: desde.toISOString(), to: hasta.toISOString() });
-  const team = await equipo(token);
-  if (team) q.set('teamId', team);
-  const r = await fetch(`https://api.vercel.com/v1/billing/charges?${q}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!r.ok) {
-    let det = ''; try { const j = JSON.parse(await r.text()); det = j?.error?.code || j?.error?.message || ''; } catch {}
-    const pista = r.status === 403 ? 'el token no tiene permiso de facturación' : r.status === 404 && !team ? 'no encontré el equipo; pon VERCEL_TEAM_ID' : det;
-    return `E|La API de consumo de Vercel respondió ${r.status}${pista ? ' (' + limpio(pista, 50) + ')' : ''}`;
+  // dias completos: desde la medianoche UTC de hace 30 dias hasta la de manana
+  const dia0 = new Date(); dia0.setUTCHours(0, 0, 0, 0);
+  const desde = new Date(dia0 - 30 * 86400000), hasta = new Date(+dia0 + 86400000);
+  const lista = elegido ? [elegido] : await candidatos(token);
+  let r = null; const intentos = [];
+  for (const c of lista) {
+    const q = new URLSearchParams({ from: desde.toISOString(), to: hasta.toISOString() });
+    if (c.teamId) q.set('teamId', c.teamId); if (c.slug) q.set('slug', c.slug);
+    r = await fetch(`https://api.vercel.com/v1/billing/charges?${q}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (r.ok) { elegido = c; break; }
+    let det = ''; try { const j = JSON.parse(await r.text()); det = j?.error?.code || ''; } catch {}
+    const quien = c.teamId ? 'id ' + c.teamId.slice(0, 9) + '…' : c.slug ? 'slug' : 'sin equipo';
+    intentos.push(`${quien}${c.plan ? ' (' + c.plan + ')' : ''}: ${r.status}${det && det !== 'not_found' ? ' ' + det : ''}`);
+    r = null;
+  }
+  if (!r) {
+    elegido = null;
+    const todo403 = intentos.length && intentos.every((x) => x.includes(': 403'));
+    return `E|Vercel no dio el consumo. ${todo403 ? 'El token no tiene permiso de facturación. ' : ''}Intentos: ${limpio(intentos.join('; '), 200)}`;
   }
   const filas = (await r.text()).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 
