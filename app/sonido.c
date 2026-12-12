@@ -19,7 +19,7 @@
 
 char sonido_diag[700] = "sin probar";
 
-static int abrir(const char *a, const char *b, int fl) { int fd = open(a, fl); if (fd < 0) fd = open(b, fl); return fd; }
+static int abrir(const char *a, const char *b, int fl) { fl |= O_CLOEXEC; int fd = open(a, fl); if (fd < 0) fd = open(b, fl); return fd; }
 
 // ---------------------------------------------------------------- mezclador
 static int ctl_fd = -1, ctl_n;

@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "13"
+#define APP_VERSION "14"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -166,6 +166,9 @@ static const char *antes(const char *clave, const char *nuevo) {
 }
 
 int main(void) {
+  // al actualizar con "Buscar actualizacion" la version vieja se reemplaza con execve y deja abiertos
+  // sus archivos (audio, pantalla, tactil). Se cierran aqui para que el audio no quede "ocupado".
+  for (int fd = 3; fd < 256; fd++) close(fd);
   signal(SIGTERM, on_term);
   setenv("TZ", "UTC+5", 1); tzset();      // Ecuador continental, sin horario de verano
   if (gfx_open() < 0) return 1;
