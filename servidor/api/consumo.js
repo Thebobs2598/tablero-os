@@ -17,14 +17,31 @@ function limiteHobby(servicio, unidad) {
   return 0;
 }
 
+// La API de facturacion es por equipo. Las cuentas Hobby tambien tienen un equipo por defecto:
+// si no hay VERCEL_TEAM_ID, se busca en /v2/user (defaultTeamId) y luego en /v2/teams.
+let equipoCache = null;
+async function equipo(token) {
+  if (process.env.VERCEL_TEAM_ID) return process.env.VERCEL_TEAM_ID;
+  if (equipoCache) return equipoCache;
+  const h = { headers: { Authorization: `Bearer ${token}` } };
+  try { const u = await (await fetch('https://api.vercel.com/v2/user', h)).json(); equipoCache = u?.user?.defaultTeamId || null; } catch {}
+  if (!equipoCache) try { const t = await (await fetch('https://api.vercel.com/v2/teams?limit=1', h)).json(); equipoCache = t?.teams?.[0]?.id || null; } catch {}
+  return equipoCache;
+}
+
 async function calcular() {
   const token = process.env.VERCEL_TOKEN;
   if (!token) return 'E|Falta VERCEL_TOKEN';
   const hasta = new Date(), desde = new Date(Date.now() - 30 * 86400000);
   const q = new URLSearchParams({ from: desde.toISOString(), to: hasta.toISOString() });
-  if (process.env.VERCEL_TEAM_ID) q.set('teamId', process.env.VERCEL_TEAM_ID);
+  const team = await equipo(token);
+  if (team) q.set('teamId', team);
   const r = await fetch(`https://api.vercel.com/v1/billing/charges?${q}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!r.ok) return `E|La API de consumo de Vercel respondió ${r.status}${r.status === 403 ? ' (el token no tiene permiso de facturación)' : ''}`;
+  if (!r.ok) {
+    let det = ''; try { const j = JSON.parse(await r.text()); det = j?.error?.code || j?.error?.message || ''; } catch {}
+    const pista = r.status === 403 ? 'el token no tiene permiso de facturación' : r.status === 404 && !team ? 'no encontré el equipo; pon VERCEL_TEAM_ID' : det;
+    return `E|La API de consumo de Vercel respondió ${r.status}${pista ? ' (' + limpio(pista, 50) + ')' : ''}`;
+  }
   const filas = (await r.text()).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 
   const total = {}, dia = {}, proy = {};
