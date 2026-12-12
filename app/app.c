@@ -20,7 +20,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "24"
+#define APP_VERSION "25"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -395,10 +395,28 @@ static void dibujar_consumo(void) {
     snprintf(t, sizeof t, "%.0f%%", serv[i].pc[p] / tot * 100); text(W - 20 - text_w(F_SML, t), ly, F_SML, 230, 230, 230, t);
   }
 }
+// ------------------------------------------------------------ volumen unico (alarmas y radio)
+static time_t vol_aviso_hasta;
+static void cambiar_volumen(int d, int aviso) {
+  int v = volumen + d; if (v < 1) v = 1; if (v > 10) v = 10; volumen = v;
+  radio_volumen(v);
+  if (!radio_activa() && !solo_vibrar) vista_previa = 1;   // sin radio: bip de muestra
+  if (aviso) vol_aviso_hasta = time(0) + 2;
+}
+// cuadro flotante "Volumen N" (botones fisicos) encima de cualquier pantalla
+static void flip(void) {
+  if (time(0) <= vol_aviso_hasta) {
+    rect(90, 330, 300, 110, 20, 22, 30); frame(90, 330, 300, 110, 2, 66, 165, 245);
+    char t[24]; snprintf(t, sizeof t, "Volumen %d", volumen); text(240 - text_w(F_BIG, t) / 2, 346, F_BIG, 255, 255, 255, t);
+    for (int i = 0; i < 10; i++) rect(140 + i * 20, 400, 16, 14, i < volumen ? 66 : 50, i < volumen ? 165 : 50, i < volumen ? 245 : 60);
+  }
+  gfx_flip();
+}
+
 // ------------------------------------------------------------ pantalla "Radio"
 #define NRAD 60
 static char rad_nom[NRAD][44], rad_url[NRAD][404], rad_ciudad[NRAD][24]; static int rad_kbps[NRAD], nrad;
-static volatile int radios_estado; static char radios_err[96]; static int rad_pag, rad_vol = 6;
+static volatile int radios_estado; static char radios_err[96]; static int rad_pag;
 static void *hilo_radios(void *arg) {
   (void)arg; unsigned char *b; size_t n; char err[96];
   int code = https_get_auth(servidor, "/api/radios", getenv("TABLERO_CLAVE"), &b, &n, 65536, err, sizeof err);
@@ -439,7 +457,7 @@ static void dibujar_radio(void) {
   }
   boton(b_rdetener, radio_activa() ? "Detener" : "Detenida", 0);
   boton(b_rmenos, "-", 0); boton(b_rmas, "+", 0);
-  snprintf(t, sizeof t, "Vol %d", rad_vol); text(353 - text_w(F_SML, t) / 2, 224, F_SML, 230, 230, 230, t);
+  snprintf(t, sizeof t, "Vol %d", volumen); text(353 - text_w(F_SML, t) / 2, 224, F_SML, 230, 230, 230, t);
   // lista
   if (radios_estado == 1 && !nrad) text(20, 290, F_SML, 150, 150, 150, "Cargando emisoras...");
   if (radios_estado == 3) texto_envuelto(20, 290, F_SML, 44, 3, 239, 83, 80, radios_err);
@@ -523,6 +541,11 @@ int main(void) {
     int con_pend = pend_id[0] != 0;
     if (resp_estado == 3 && !strcmp(respondido_id, pend_id)) { respondido_id[0] = 0; resp_estado = 0; }   // fallo el envio: dejar reintentar
 
+    if ((tecla == KEY_VOLUMEUP || tecla == KEY_VOLUMEDOWN) && !alarma_on) {
+      cambiar_volumen(tecla == KEY_VOLUMEUP ? +1 : -1, !bloqueado);   // bloqueado: cambia sin encender la pantalla
+      if (!bloqueado) actividad = now;
+      tecla = 0; ultimo_dibujo = 0;
+    }
     if (toque || tecla) {
       actividad = now;
       if (bloqueado) { bloqueado = 0; ahorro(0); pantalla(1); gfx_backlight(brillos[bi]); toque = 0; }  // primero despertar
@@ -553,10 +576,10 @@ int main(void) {
       else if (dentro(b_rant, tx, ty)) { if (rad_pag > 0) rad_pag--; }
       else if (dentro(b_rsig, tx, ty)) { if (rad_pag + 1 < paginas) rad_pag++; }
       else if (dentro(b_rdetener, tx, ty)) radio_parar();
-      else if (dentro(b_rmenos, tx, ty)) { if (rad_vol > 1) rad_vol--; radio_volumen(rad_vol); }
-      else if (dentro(b_rmas, tx, ty)) { if (rad_vol < 10) rad_vol++; radio_volumen(rad_vol); }
+      else if (dentro(b_rmenos, tx, ty)) cambiar_volumen(-1, 0);
+      else if (dentro(b_rmas, tx, ty)) cambiar_volumen(+1, 0);
       else if (radios_estado == 3 && ty > 270 && ty < 700) pedir_radios();   // reintentar
-      else for (int i = 0; i < 8; i++) { int k = rad_pag * 8 + i; if (k < nrad && dentro(fila_radio(i), tx, ty)) { radio_volumen(rad_vol); radio_tocar(rad_nom[k], rad_url[k]); } }
+      else for (int i = 0; i < 8; i++) { int k = rad_pag * 8 + i; if (k < nrad && dentro(fila_radio(i), tx, ty)) { radio_volumen(volumen); radio_tocar(rad_nom[k], rad_url[k]); } }
       toque = 0;
     }
     if (toque && !bloqueado && pantalla_consumo) {
@@ -575,8 +598,8 @@ int main(void) {
       else if (dentro(b_volver, tx, ty)) pantalla_mas = 0;
       else if (dentro(b_consumo, tx, ty)) { pantalla_consumo = 1; pedir_consumo(0); }
       else if (dentro(b_modo, tx, ty)) solo_vibrar = !solo_vibrar;
-      else if (dentro(b_vmenos, tx, ty) && !solo_vibrar) { if (volumen > 1) volumen--; vista_previa = 1; }
-      else if (dentro(b_vmas, tx, ty) && !solo_vibrar) { if (volumen < 10) volumen++; vista_previa = 1; }
+      else if (dentro(b_vmenos, tx, ty) && !solo_vibrar) cambiar_volumen(-1, 0);
+      else if (dentro(b_vmas, tx, ty) && !solo_vibrar) cambiar_volumen(+1, 0);
       toque = 0;
     }
     if (toque && !bloqueado) {
@@ -621,7 +644,7 @@ int main(void) {
     radio_callar = alarma_on;
 
     if (act_fase == ACT_INSTALAR) {
-      gfx_clear(0, 0, 0); text(20, H / 2 - 20, F_BIG, 255, 255, 255, "Instalando..."); gfx_flip();
+      gfx_clear(0, 0, 0); text(20, H / 2 - 20, F_BIG, 255, 255, 255, "Instalando..."); flip();
       alarma_on = 0; radio_parar(); usleep(400000); ahorro(0);
       sonido_cerrar();
       extern char **environ; char *argv[] = {act_ruta, 0};
@@ -632,7 +655,7 @@ int main(void) {
     if (!bloqueado && !alarma_on && !con_pend && autos[ai] && now - actividad > autos[ai]) bloqueado = 1;
     static int estaba_bloqueado;
     if (bloqueado && !estaba_bloqueado) {
-      gfx_clear(0, 0, 0); gfx_flip(); gfx_backlight(0); pantalla(0); ahorro(1);
+      gfx_clear(0, 0, 0); flip(); gfx_backlight(0); pantalla(0); ahorro(1);
     }
     estaba_bloqueado = bloqueado;
     if (bloqueado) { esperar_entrada(1000, touch_fd()); continue; }
@@ -677,7 +700,7 @@ int main(void) {
         }
         if (q_multi[qa]) { rect(b_enviar.x, b_enviar.y, b_enviar.w, b_enviar.h, q_sel[qa] ? 46 : 40, q_sel[qa] ? 125 : 40, q_sel[qa] ? 50 : 40); text(b_enviar.x + (b_enviar.w - text_w(F_BIG, "Enviar")) / 2, b_enviar.y + 16, F_BIG, 255, 255, 255, "Enviar"); }
       }
-      gfx_flip(); esperar_entrada(100, touch_fd()); ultimo_dibujo = 0; continue;
+      flip(); esperar_entrada(100, touch_fd()); ultimo_dibujo = 0; continue;
     }
     if (alarma_on) {   // ---- pantalla de alarma
       int parp = (int)(now % 2);
@@ -697,18 +720,18 @@ int main(void) {
       Caja b = {60, H - 110, W - 120, 70};
       rect(b.x, b.y, b.w, b.h, 255, 255, 255);
       text(b.x + (b.w - text_w(F_BIG, "Silenciar")) / 2, b.y + 19, F_BIG, 120, 50, 0, "Silenciar");
-      gfx_flip(); esperar_entrada(100, touch_fd()); continue;
+      flip(); esperar_entrada(100, touch_fd()); continue;
     }
 
 
     if (pantalla_radio) {   // ---- radio por internet
-      dibujar_radio(); gfx_flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue;
+      dibujar_radio(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue;
     }
     if (pantalla_consumo) {   // ---- consumo de Vercel con graficos
       if (consumo_estado == 2 || consumo_estado == 1) leer_consumo();
       dibujar_consumo();
       boton(b_cons_act, consumo_estado == 1 ? "Actualizando..." : "Actualizar", 0); boton(b_cons_volver, "Volver", 0);
-      gfx_flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
+      flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
     }
     if (pantalla_mas) {   // ---- pantalla de sistema y actualizaciones
       char v[96], w[64], ip[32], updb[96], base[32]; int carg, bat = bateria(&carg);
@@ -735,7 +758,7 @@ int main(void) {
         if (!mal) rect(20, py + 30, (W - 40) * pct / 100, 16, 66, 165, 245);
         if (act_fase == ACT_DESCARGANDO && net_total) { snprintf(v, sizeof v, "%d de %d KB", (int)(net_recibido / 1024), (int)(net_total / 1024)); text(20, py + 54, F_SML, 150, 150, 150, v); }
       }
-      text(20, 470, F_SML, 255, 200, 80, "ALARMA");
+      text(20, 470, F_SML, 255, 200, 80, "ALARMA Y VOLUMEN");
       boton(b_modo, solo_vibrar ? "Modo: solo vibración" : "Modo: sonido + vibración", 0);
       boton(b_vmenos, "-", 0); boton(b_vmas, "+", 0);
       if (solo_vibrar) text((W - text_w(F_SML, "(volumen desactivado)")) / 2, 577, F_SML, 110, 110, 110, "(volumen desactivado)");
@@ -744,7 +767,7 @@ int main(void) {
         for (int i = 0; i < 10; i++) rect(W / 2 - 100 + i * 20, 592, 16, 10, i < volumen ? 66 : 40, i < volumen ? 165 : 40, i < volumen ? 245 : 48);
       }
       boton(b_probar, "Probar alarma", 0); boton(b_consumo, "Consumo", 0); boton(b_volver, "Volver", 0);
-      gfx_flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
+      flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
     }
     snprintf(hora, sizeof hora, "%02d:%02d", tm.tm_hour, tm.tm_min);
     text((W - text_w(F_HUGE, hora)) / 2 + ox, 6 + oy, F_HUGE, 255, 255, 255, hora);
@@ -817,7 +840,7 @@ int main(void) {
     boton(b_bloq, "Bloquear", 0);
     boton(b_auto, autos_t[ai], 0);
     boton(b_mas, "Más", 0);
-    gfx_flip();
+    flip();
     esperar_entrada(100, touch_fd());
   }
   alarma_on = 0; radio_parar(); usleep(400000); sonido_cerrar(); ahorro(0); pantalla(1);
