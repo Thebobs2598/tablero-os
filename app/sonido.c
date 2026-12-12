@@ -138,7 +138,7 @@ static void intervalo_libre(struct snd_pcm_hw_params *p) {
 }
 
 static int pcm_fd = -1, tasa = 44100, canales = 2;
-static char pcm_nombre[48], pcm_periodo[24];
+static char pcm_nombre[48], pcm_periodo[24]; static int sw_ok, arranques;
 static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   int fd = abrir(a, b, O_RDWR | O_NONBLOCK); if (fd < 0) return errno == ENOENT ? -1 : -(1000 + errno);
   struct snd_pcm_hw_params hw; intervalo_libre(&hw);
@@ -170,7 +170,8 @@ static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   sw.tstamp_mode = SNDRV_PCM_TSTAMP_NONE; sw.period_step = 1; sw.avail_min = want;
   sw.start_threshold = want; sw.stop_threshold = want * np; sw.boundary = want * np;
   while (sw.boundary * 2 <= 0x7fffffffu - want * np) sw.boundary *= 2;
-  ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw);
+  sw.start_threshold = 1;   // arrancar apenas haya audio
+  sw_ok = ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw) == 0 ? 1 : -errno;
   if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { int e = errno; close(fd); return -(4000 + e); }
   pcm_fd = fd; tasa = rate; canales = ch;
   return 0;
@@ -232,8 +233,11 @@ static int escribir_pcm(short *d, int n) {
   int hechos = 0, intentos = 0;
   while (hechos < n) {
     struct snd_xferi x = {0, d + hechos * canales, n - hechos};
-    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) == 0) { hechos += x.result; intentos = 0; continue; }
-    if (errno == EAGAIN) { struct pollfd p = {pcm_fd, POLLOUT, 0}; if (poll(&p, 1, 100) == 0 && ++intentos > 10) return -1; continue; }
+    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) == 0) { hechos += x.result; intentos = 0;
+      if (!arranques && ioctl(pcm_fd, SNDRV_PCM_IOCTL_START) == 0) arranques++;
+      continue; }
+    if (errno == EAGAIN) { if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_START) == 0) arranques++;   // si no arranco solo, arrancarlo
+      struct pollfd p = {pcm_fd, POLLOUT, 0}; if (poll(&p, 1, 100) == 0 && ++intentos > 10) return -1; continue; }
     if (errno == EPIPE) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE); continue; }   // se vacio el buffer: reanudar
     return -1;
   }
@@ -260,4 +264,8 @@ void sonido_silencio(int ms) { // rellena con silencio para que la alarma suene 
   static short z[1024 * 2]; int total = tasa * ms / 1000;
   while (total > 0) { int n = total > 1024 ? 1024 : total; if (escribir_pcm(z, n) < 0) { usleep(ms * 1000); return; } total -= n; }
 }
-void sonido_estado(char *out, int n) { snprintf(out, n, "escritos %d cuadros, %d errores", escrito_ok, escrito_err); }
+void sonido_estado(char *out, int n) {
+  int st = -1; struct snd_pcm_status ps; memset(&ps, 0, sizeof ps);
+  if (pcm_fd >= 0 && ioctl(pcm_fd, SNDRV_PCM_IOCTL_STATUS, &ps) == 0) st = ps.state;
+  snprintf(out, n, "escritos %d, err %d, sw %d, start %d, estado %d", escrito_ok, escrito_err, sw_ok, arranques, st);
+}
