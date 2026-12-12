@@ -47,20 +47,20 @@ int net_sync_time(void) {
 }
 
 volatile size_t net_recibido, net_total;   // progreso de la descarga en curso
-static mbedtls_x509_crt cacert; static int ca_loaded;
-static mbedtls_entropy_context entropy; static mbedtls_ctr_drbg_context drbg; static int rng_ok;
+#include <pthread.h>
+static mbedtls_x509_crt cacert; static int ca_estado;   // 0 sin cargar, 1 ok, -1 error
+static pthread_once_t ca_una_vez = PTHREAD_ONCE_INIT;
+static void cargar_ca(void) { mbedtls_x509_crt_init(&cacert); ca_estado = mbedtls_x509_crt_parse_file(&cacert, "/ssl/cert.pem") < 0 ? -1 : 1; }
 
-static const char *extra_hdr;   // cabecera adicional opcional (ej. "Accept: ...")
-static int https_req(const char *method, const char *host, const char *path, const char *auth, const char *ctype, const unsigned char *data, size_t dlen,
+static int https_req(const char *method, const char *host, const char *path, const char *auth, const char *extra_hdr, const char *ctype, const unsigned char *data, size_t dlen,
                      unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
   *body = 0; *len = 0; err[0] = 0;
-  if (!rng_ok) {
-    mbedtls_entropy_init(&entropy); mbedtls_ctr_drbg_init(&drbg);
-    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, (const unsigned char *)"tablero", 7)) { snprintf(err, errlen, "sin entropia"); return -1; }
-    rng_ok = 1;
-  }
-  if (!ca_loaded) { mbedtls_x509_crt_init(&cacert); if (mbedtls_x509_crt_parse_file(&cacert, "/ssl/cert.pem") < 0) { snprintf(err, errlen, "sin certificados"); return -1; } ca_loaded = 1; }
-
+  // cada pedido tiene su propio generador aleatorio: asi dos hilos pueden usar la red a la vez
+  mbedtls_entropy_context entropy; mbedtls_ctr_drbg_context drbg;
+  mbedtls_entropy_init(&entropy); mbedtls_ctr_drbg_init(&drbg);
+  if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, (const unsigned char *)"tablero", 7)) { snprintf(err, errlen, "sin entropia"); mbedtls_entropy_free(&entropy); return -1; }
+  pthread_once(&ca_una_vez, cargar_ca);
+  if (ca_estado < 0) { snprintf(err, errlen, "sin certificados"); mbedtls_ctr_drbg_free(&drbg); mbedtls_entropy_free(&entropy); return -1; }
   mbedtls_net_context net; mbedtls_ssl_context ssl; mbedtls_ssl_config conf; int ret, code = -1;
   mbedtls_net_init(&net); mbedtls_ssl_init(&ssl); mbedtls_ssl_config_init(&conf);
   if ((ret = mbedtls_net_connect(&net, host, "443", MBEDTLS_NET_PROTO_TCP))) { snprintf(err, errlen, "no conecta a %s", host); goto out; }
@@ -68,7 +68,7 @@ static int https_req(const char *method, const char *host, const char *path, con
   mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
   mbedtls_ssl_conf_ca_chain(&conf, &cacert, 0);
   mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
-  mbedtls_ssl_conf_read_timeout(&conf, 15000);
+  mbedtls_ssl_conf_read_timeout(&conf, 40000);   // el servidor puede esperar novedades hasta 25 s
   mbedtls_ssl_setup(&ssl, &conf);
   mbedtls_ssl_set_hostname(&ssl, host);
   mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, mbedtls_net_recv_timeout);
@@ -108,18 +108,23 @@ static int https_req(const char *method, const char *host, const char *path, con
 out:
   mbedtls_ssl_close_notify(&ssl);
   mbedtls_net_free(&net); mbedtls_ssl_free(&ssl); mbedtls_ssl_config_free(&conf);
+  mbedtls_ctr_drbg_free(&drbg); mbedtls_entropy_free(&entropy);
   return code;
 }
 int https_get(const char *host, const char *path, unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
-  return https_req("GET", host, path, 0, 0, 0, 0, body, len, max, err, errlen);
+  return https_req("GET", host, path, 0, 0, 0, 0, 0, body, len, max, err, errlen);
 }
 int https_post(const char *host, const char *path, const char *ctype, const unsigned char *data, size_t dlen,
                unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
-  return https_req("POST", host, path, 0, ctype, data, dlen, body, len, max, err, errlen);
+  return https_req("POST", host, path, 0, 0, ctype, data, dlen, body, len, max, err, errlen);
 }
 int https_get_auth(const char *host, const char *path, const char *auth, unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
-  return https_req("GET", host, path, auth, 0, 0, 0, body, len, max, err, errlen);
+  return https_req("GET", host, path, auth, 0, 0, 0, 0, body, len, max, err, errlen);
 }
 int https_get_hdr(const char *host, const char *path, const char *hdr, unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
-  extra_hdr = hdr; int r = https_req("GET", host, path, 0, 0, 0, 0, body, len, max, err, errlen); extra_hdr = 0; return r;
+  return https_req("GET", host, path, 0, hdr, 0, 0, 0, body, len, max, err, errlen);
+}
+int https_post_auth(const char *host, const char *path, const char *auth, const char *ctype, const unsigned char *data, size_t dlen,
+                    unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
+  return https_req("POST", host, path, auth, 0, ctype, data, dlen, body, len, max, err, errlen);
 }

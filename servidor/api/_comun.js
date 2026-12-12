@@ -1,4 +1,4 @@
-// Utilidades compartidas: autorizacion y Redis (Upstash, via REST, sin dependencias).
+// Utilidades compartidas: autorizacion, Redis (Upstash, via REST, sin dependencias) y limpieza de texto.
 const URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
 const TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
 
@@ -21,4 +21,14 @@ export function autorizado(req, envName) {
   return d === 0;
 }
 
-export const limpio = (s, n = 90) => String(s ?? '').replace(/[|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+export const limpio = (s, n = 90) => String(s ?? '').replace(/[|~\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+export const base = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || '?';
+// rutas completas fuera: solo el nombre final (no mostrar carpetas personales)
+export const sinRutas = (s) => String(s || '')
+  .replace(/(["'])([^"']*[\\/][^"']*)\1/g, (m, q, p) => base(p))
+  .replace(/(?:[a-z]:)?(?:[\\/][^\s"'\\/]+)+[\\/]?/gi, (m) => base(m));
+
+export function cuerpo(req) { return typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}; }
+// cada cambio sube la "version" para que el TOS (que espera cambios) se entere al instante
+export const cambio = () => redis('INCR', 'ver');
+export const dormir = (ms) => new Promise((r) => setTimeout(r, ms));

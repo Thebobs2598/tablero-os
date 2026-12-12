@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "16"
+#define APP_VERSION "17"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -79,9 +79,28 @@ static void actualizar_ahora(void) {
   act_fase = ACT_INSTALAR; snprintf(act_msg, sizeof act_msg, "Instalando la versión %s...", ver);
 }
 
+static char servidor[128];
+static void *hilo_actualizar(void *arg) { (void)arg; actualizar_ahora(); return 0; }
+
+// respuesta del TOS a una solicitud de Claude (se envia en un hilo aparte para no trabar la pantalla)
+static char resp_cuerpo[256], resp_id[24];
+static volatile int resp_estado;   // 0 nada, 1 enviando, 2 enviado, 3 error
+static void *hilo_responder(void *arg) {
+  (void)arg; unsigned char *b; size_t n; char err[96];
+  const char *clave = getenv("TABLERO_CLAVE");
+  int code = https_post_auth(servidor, "/api/responder", clave, "application/json", (unsigned char *)resp_cuerpo, strlen(resp_cuerpo), &b, &n, 4096, err, sizeof err);
+  free(b);
+  resp_estado = code == 200 ? 2 : 3;
+  return 0;
+}
+static void responder(const char *id, const char *cuerpo_json) {
+  snprintf(resp_id, sizeof resp_id, "%s", id); snprintf(resp_cuerpo, sizeof resp_cuerpo, "%s", cuerpo_json);
+  resp_estado = 1; pthread_t t; pthread_create(&t, 0, hilo_responder, 0); pthread_detach(t);
+}
+
 static void *hilo_red(void *arg) {
   (void)arg;
-  char servidor[128] = "", err[96]; time_t cfg_t = 0;
+  char err[96], ver[24] = "0", ruta[96]; time_t cfg_t = 0;
   const char *clave = getenv("TABLERO_CLAVE");
   while (!salir) {
     unsigned char *b; size_t n;
@@ -96,16 +115,20 @@ static void *hilo_red(void *arg) {
     if (!clave || !clave[0]) snprintf(msg, sizeof msg, "Falta la clave del telefono (base)");
     else if (!servidor[0] || !strcmp(servidor, "pendiente")) snprintf(msg, sizeof msg, "Falta configurar el servidor de estado");
     else {
-      int code = https_get_auth(servidor, "/api/estado", clave, &b, &n, 7000, err, sizeof err);
+      // espera hasta 25 s a que haya novedades: las solicitudes de Claude llegan al instante
+      snprintf(ruta, sizeof ruta, "/api/estado?v=%s&esperar=25", ver);
+      int code = https_get_auth(servidor, ruta, clave, &b, &n, 12000, err, sizeof err);
       if (code == 200) {
+        char *nv = strstr((char *)b, "N|"); if (nv) sscanf(nv + 2, "%23[^\n]", ver);
         pthread_mutex_lock(&mx); snprintf(datos, sizeof datos, "%s", (char *)b); datos_t = time(0); aviso[0] = 0; pthread_mutex_unlock(&mx);
+        free(b); continue;   // pedir de nuevo enseguida
       } else if (code == 401) snprintf(msg, sizeof msg, "El servidor rechazo la clave");
       else if (code < 0) snprintf(msg, sizeof msg, "Red: %.60s", err);
       else snprintf(msg, sizeof msg, "Servidor respondio %d", code);
       free(b);
     }
     if (msg[0]) { pthread_mutex_lock(&mx); snprintf(aviso, sizeof aviso, "%s", msg); pthread_mutex_unlock(&mx); }
-    for (int i = 0; i < 20 && !salir; i++) { if (pedir_act) { pedir_act = 0; actualizar_ahora(); } sleep(1); }   // cada 20 s
+    for (int i = 0; i < 5 && !salir; i++) sleep(1);   // tras un error, reintentar en 5 s
   }
   return 0;
 }
@@ -164,6 +187,51 @@ static void boton(Caja c, const char *t, int activo) {
   text(c.x + (c.w - text_w(F_SML, t)) / 2, c.y + (c.h - 20) / 2, F_SML, 220, 220, 220, t);
 }
 
+
+// ------------------------------------------------------------ solicitudes de Claude (permisos y preguntas)
+static char pend_id[24], pend_tipo[16], pend_proy[48], pend_herr[40], pend_det[200], visto_id[24], respondido_id[24];
+static int pend_seg, nq, q_actual, q_sel[4], alarma_por_pend;
+static char q_txt[4][170], q_head[4][24], q_opt[4][4][44]; static int q_multi[4], q_nopt[4];
+static void leer_pendiente(const char *d) {
+  static char c[8192]; snprintf(c, sizeof c, "%s", d);
+  pend_id[0] = 0; nq = 0;
+  for (char *l = strtok(c, "\n"); l; l = strtok(0, "\n")) {
+    char *f[8]; int k = 0; f[k++] = l; for (char *p = l; *p && k < 8; p++) if (*p == '|') { *p = 0; f[k++] = p + 1; }
+    if (l[0] == 'P' && k >= 7 && !pend_id[0]) {
+      snprintf(pend_id, sizeof pend_id, "%s", f[1]); snprintf(pend_tipo, sizeof pend_tipo, "%s", f[2]);
+      snprintf(pend_proy, sizeof pend_proy, "%s", f[3]); snprintf(pend_herr, sizeof pend_herr, "%s", f[4]);
+      snprintf(pend_det, sizeof pend_det, "%s", f[5]); pend_seg = atoi(f[6]);
+    } else if (l[0] == 'Q' && k >= 7 && pend_id[0] && !strcmp(f[1], pend_id) && nq < 4) {
+      int i = nq++;
+      snprintf(q_txt[i], sizeof q_txt[i], "%s", f[3]); snprintf(q_head[i], sizeof q_head[i], "%s", f[4]); q_multi[i] = atoi(f[5]);
+      q_nopt[i] = 0; char *o = f[6];
+      while (o && *o && q_nopt[i] < 4) { char *z = strchr(o, '~'); if (z) *z = 0; snprintf(q_opt[i][q_nopt[i]++], 44, "%s", o); o = z ? z + 1 : 0; }
+    }
+  }
+}
+static int texto_envuelto(int x, int y, int font, int cols, int maxl, int r, int g, int b, const char *s) {
+  int n = strlen(s), alto = font == F_BIG ? 34 : 22;
+  for (int i = 0, l = 0; i < n && l < maxl; l++) {
+    int k = n - i > cols ? cols : n - i;
+    if (n - i > cols) { int j = k; while (j > cols / 2 && s[i + j] != ' ') j--; if (s[i + j] == ' ') k = j; }
+    char t[128]; snprintf(t, sizeof t, "%.*s", k, s + i); text(x, y, font, r, g, b, t);
+    y += alto; i += k; while (s[i] == ' ') i++;
+  }
+  return y;
+}
+static Caja caja_opcion(int k) { Caja c = {30, 400 + k * 80, W - 60, 68}; return c; }
+static Caja b_permitir = {30, 560, 420, 90}, b_denegar = {30, 670, 420, 90}, b_enviar = {30, 720, 420, 64};
+static void enviar_pregunta(void) {
+  char j[256]; int o = snprintf(j, sizeof j, "{\"id\":\"%s\",\"r\":[", pend_id);
+  for (int i = 0; i < nq; i++) {
+    o += snprintf(j + o, sizeof j - o, "%s[", i ? "," : ""); int first = 1;
+    for (int k = 0; k < 4; k++) if (q_sel[i] & (1 << k)) { o += snprintf(j + o, sizeof j - o, "%s%d", first ? "" : ",", k); first = 0; }
+    o += snprintf(j + o, sizeof j - o, "]");
+  }
+  snprintf(j + o, sizeof j - o, "]}");
+  snprintf(respondido_id, sizeof respondido_id, "%s", pend_id); responder(pend_id, j);
+}
+
 // recuerda el ultimo estado de cada proyecto para detectar cuando pasa a "Te espera"
 #define NMEM 16
 static struct { char clave[80]; char estado[16]; } mem[NMEM]; static int nmem, primera_carga = 1;
@@ -193,6 +261,8 @@ int main(void) {
 #endif
   pthread_t ta; pthread_create(&ta, 0, hilo_alarma, 0);
 #ifdef SIM
+  if (getenv("SIM_PERMISO")) strcat(datos, "P|abc123|permiso|tmercator|Bash|Compila el proyecto · $ npm run build && npm run test -- --coverage|8\n");
+  if (getenv("SIM_PREGUNTA")) strcat(datos, "P|def456|pregunta|tmercator|AskUserQuestion||5\nQ|def456|0|¿Qué base de datos quieres usar para guardar los pedidos del panel?|Base de datos|0|PostgreSQL~SQLite~MongoDB\n");
   if (getenv("SIM_ALARMA")) { snprintf(alarma_proy, sizeof alarma_proy, "replicador-ninjatrader"); snprintf(alarma_txt, sizeof alarma_txt, "Claude necesita tu permiso"); alarma_on = 1; alarma_fuerte = 1; }
 #endif
   static const char *dias[] = {"domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"};
@@ -213,14 +283,46 @@ int main(void) {
     time_t now = time(0);
     // ---------------- entradas: tactil y botones fisicos
     int tx = -1, ty = -1, down, toque = touch_poll(&tx, &ty, &down), tecla = boton_leer();
+
+    // ---------------- solicitud pendiente de Claude (permiso o pregunta)
+    { static char dp[8192]; pthread_mutex_lock(&mx); memcpy(dp, datos, sizeof dp); pthread_mutex_unlock(&mx); leer_pendiente(dp); }
+    if (pend_id[0] && strcmp(pend_id, visto_id)) {          // llego una nueva: despertar y sonar
+      snprintf(visto_id, sizeof visto_id, "%s", pend_id); q_actual = 0; memset(q_sel, 0, sizeof q_sel);
+      snprintf(alarma_proy, sizeof alarma_proy, "%s", pend_proy);
+      snprintf(alarma_txt, sizeof alarma_txt, "%s", strcmp(pend_tipo, "pregunta") ? "Claude necesita tu permiso" : "Claude te hace una pregunta");
+      alarma_fuerte = 1; alarma_on = 1; alarma_por_pend = 1; alarma_desde = now; actividad = now;
+      if (bloqueado) { bloqueado = 0; ahorro(0); pantalla(1); gfx_backlight(brillos[bi]); }
+    }
+    if (!pend_id[0] && alarma_por_pend) { alarma_on = 0; alarma_por_pend = 0; }   // se respondio (aqui o en la PC) o vencio
+    int con_pend = pend_id[0] != 0;
+    if (resp_estado == 3 && !strcmp(respondido_id, pend_id)) { respondido_id[0] = 0; resp_estado = 0; }   // fallo el envio: dejar reintentar
+
     if (toque || tecla) {
       actividad = now;
       if (bloqueado) { bloqueado = 0; ahorro(0); pantalla(1); gfx_backlight(brillos[bi]); toque = 0; }  // primero despertar
-      else if (alarma_on) { alarma_on = 0; toque = 0; }                                                  // luego silenciar
-      else if (tecla == KEY_POWER) { bloqueado = 1; }
+      else if (alarma_on && !con_pend) { alarma_on = 0; toque = 0; }                                    // luego silenciar
+      else if (tecla == KEY_POWER && !con_pend) { bloqueado = 1; }
+      else if (tecla && con_pend) alarma_on = 0;
     }
+    if (toque && con_pend && strcmp(respondido_id, pend_id)) {   // responder desde el TOS
+      alarma_on = 0;
+      char j[96];
+      if (strcmp(pend_tipo, "pregunta")) {
+        if (dentro(b_permitir, tx, ty)) { snprintf(j, sizeof j, "{\"id\":\"%s\",\"d\":\"allow\"}", pend_id); snprintf(respondido_id, sizeof respondido_id, "%s", pend_id); responder(pend_id, j); }
+        else if (dentro(b_denegar, tx, ty)) { snprintf(j, sizeof j, "{\"id\":\"%s\",\"d\":\"deny\"}", pend_id); snprintf(respondido_id, sizeof respondido_id, "%s", pend_id); responder(pend_id, j); }
+      } else if (nq > 0) {
+        int qa = q_actual < nq ? q_actual : nq - 1;
+        for (int k = 0; k < q_nopt[qa]; k++) if (dentro(caja_opcion(k), tx, ty)) {
+          if (q_multi[qa]) q_sel[qa] ^= 1 << k;
+          else { q_sel[qa] = 1 << k; if (qa + 1 < nq) q_actual++; else enviar_pregunta(); }
+        }
+        if (q_multi[qa] && dentro(b_enviar, tx, ty) && q_sel[qa]) { if (qa + 1 < nq) q_actual++; else enviar_pregunta(); }
+      }
+      toque = 0;
+    }
+    if (con_pend) toque = 0;
     if (toque && !bloqueado && pantalla_mas) {
-      if (dentro(b_buscar, tx, ty) && act_fase != ACT_REVISANDO && act_fase != ACT_DESCARGANDO && act_fase != ACT_VERIFICANDO) { act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub..."); pedir_act = 1; }
+      if (dentro(b_buscar, tx, ty) && act_fase != ACT_REVISANDO && act_fase != ACT_DESCARGANDO && act_fase != ACT_VERIFICANDO) { act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub..."); pthread_t t; pthread_create(&t, 0, hilo_actualizar, 0); pthread_detach(t); }
       else if (dentro(b_probar, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
       else if (dentro(b_volver, tx, ty)) pantalla_mas = 0;
       else if (dentro(b_modo, tx, ty)) solo_vibrar = !solo_vibrar;
@@ -276,7 +378,7 @@ int main(void) {
       act_fase = ACT_ERROR; snprintf(act_msg, sizeof act_msg, "No pude iniciar la versión nueva");
     }
     // ---------------- bloqueo automatico
-    if (!bloqueado && !alarma_on && autos[ai] && now - actividad > autos[ai]) bloqueado = 1;
+    if (!bloqueado && !alarma_on && !con_pend && autos[ai] && now - actividad > autos[ai]) bloqueado = 1;
     static int estaba_bloqueado;
     if (bloqueado && !estaba_bloqueado) {
       gfx_clear(0, 0, 0); gfx_flip(); gfx_backlight(0); pantalla(0); ahorro(1);
@@ -292,6 +394,40 @@ int main(void) {
     char hora[16], fecha[64], l1[128], l2[128], h[32], copia[8192];
     gfx_clear(0, 0, 0);
 
+    if (con_pend) {   // ---- Claude pide permiso o hace una pregunta: responder desde aqui
+      int preg = !strcmp(pend_tipo, "pregunta"), parp = alarma_on && (now % 2);
+      gfx_clear(0, 0, 0);
+      rect(0, 0, W, 64, parp ? 255 : 217, parp ? 140 : 119, parp ? 60 : 87);
+      text(20, 16, F_BIG, 20, 20, 20, preg ? "CLAUDE PREGUNTA" : "CLAUDE PIDE PERMISO");
+      snprintf(l1, sizeof l1, "%s", pend_proy); recortar(l1, 26); text(20, 80, F_BIG, 255, 255, 255, l1);
+      int restante = 50 - pend_seg - edad; if (restante < 0) restante = 0;
+      snprintf(l1, sizeof l1, "Responde en %d s o te preguntará en la PC", restante); text(20, 118, F_SML, 150, 150, 150, l1);
+      if (!strcmp(respondido_id, pend_id)) {
+        const char *m = resp_estado == 1 ? "Enviando respuesta..." : resp_estado == 2 ? "Respuesta enviada" : "Enviando...";
+        text((W - text_w(F_BIG, m)) / 2, H / 2, F_BIG, 102, 187, 106, m);
+      } else if (!preg) {
+        text(20, 160, F_SML, 255, 200, 80, pend_herr);
+        rect(20, 188, W - 40, 220, 18, 18, 24);
+        texto_envuelto(32, 200, F_SML, 42, 9, 230, 230, 230, pend_det);
+        rect(b_permitir.x, b_permitir.y, b_permitir.w, b_permitir.h, 46, 125, 50);
+        text(b_permitir.x + (b_permitir.w - text_w(F_BIG, "Permitir")) / 2, b_permitir.y + 29, F_BIG, 255, 255, 255, "Permitir");
+        rect(b_denegar.x, b_denegar.y, b_denegar.w, b_denegar.h, 160, 40, 40);
+        text(b_denegar.x + (b_denegar.w - text_w(F_BIG, "Denegar")) / 2, b_denegar.y + 29, F_BIG, 255, 255, 255, "Denegar");
+      } else if (nq > 0) {
+        int qa = q_actual < nq ? q_actual : nq - 1;
+        if (nq > 1) { snprintf(l1, sizeof l1, "Pregunta %d de %d · %s", qa + 1, nq, q_head[qa]); text(20, 160, F_SML, 255, 200, 80, l1); }
+        else text(20, 160, F_SML, 255, 200, 80, q_head[qa]);
+        texto_envuelto(20, 190, F_SML, 44, 8, 240, 240, 240, q_txt[qa]);
+        for (int k = 0; k < q_nopt[qa]; k++) {
+          Caja c = caja_opcion(k); int on = q_sel[qa] & (1 << k);
+          rect(c.x, c.y, c.w, c.h, on ? 30 : 22, on ? 80 : 22, on ? 140 : 28); frame(c.x, c.y, c.w, c.h, 2, on ? 66 : 70, on ? 165 : 70, on ? 245 : 80);
+          snprintf(l1, sizeof l1, "%s%s", q_multi[qa] ? (on ? "[x] " : "[ ] ") : "", q_opt[qa][k]); recortar(l1, 40);
+          text(c.x + 16, c.y + 24, F_SML, 255, 255, 255, l1);
+        }
+        if (q_multi[qa]) { rect(b_enviar.x, b_enviar.y, b_enviar.w, b_enviar.h, q_sel[qa] ? 46 : 40, q_sel[qa] ? 125 : 40, q_sel[qa] ? 50 : 40); text(b_enviar.x + (b_enviar.w - text_w(F_BIG, "Enviar")) / 2, b_enviar.y + 16, F_BIG, 255, 255, 255, "Enviar"); }
+      }
+      gfx_flip(); esperar_entrada(100, touch_fd()); ultimo_dibujo = 0; continue;
+    }
     if (alarma_on) {   // ---- pantalla de alarma
       int parp = (int)(now % 2);
       gfx_clear(parp ? 120 : 60, parp ? 60 : 30, 0);
