@@ -68,8 +68,47 @@ void px(int x, int y, int r, int g, int b) {
   if (vi.transp.length) v |= 0xffu << vi.transp.offset;
   *(unsigned *)p = v;
 }
-void gfx_clear(int r, int g, int b) { rect(0, 0, W, H, r, g, b); }
+// ---- temas y fondo de pantalla
+GfxTema gfx_tema;
+static unsigned char *fondo_nat;   // fondo ya convertido al formato del framebuffer
+static void leer_px(int x, int y, int *r, int *g, int *b) {
+  unsigned char *p = back + y * STRIDE + x * (BPP / 8);
+  if (BPP == 16) { unsigned short v = *(unsigned short *)p; *r = (v >> 11) << 3; *g = ((v >> 5) & 63) << 2; *b = (v & 31) << 3; return; }
+  unsigned v = *(unsigned *)p; *b = (v >> vi.red.offset) & 255; *g = (v >> vi.green.offset) & 255; *r = (v >> vi.blue.offset) & 255;
+}
+void gfx_fondo(const unsigned *rgb) {
+  if (!rgb) { free(fondo_nat); fondo_nat = 0; return; }
+  unsigned char *guardado = back, *nuevo = malloc(STRIDE * H); if (!nuevo) return;
+  back = nuevo;   // pintar con px() sobre el buffer nuevo y luego quedarselo como fondo
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { unsigned v = rgb[y * W + x]; px(x, y, v >> 16, (v >> 8) & 255, v & 255); }
+  back = guardado; free(fondo_nat); fondo_nat = nuevo;
+}
+static int igual(int r, int g, int b, int R, int G, int B) { return r == R && g == G && b == B; }
+static void mapear(int *r, int *g, int *b, int font) {
+  if (!gfx_tema.activo) return;
+  const int *c = 0;
+  if (font == F_HUGE && igual(*r, *g, *b, 255, 255, 255)) c = gfx_tema.reloj;
+  else if (igual(*r, *g, *b, 66, 165, 245)) c = gfx_tema.acento;
+  else if (igual(*r, *g, *b, 80, 200, 255)) c = gfx_tema.acento2;
+  else if (igual(*r, *g, *b, 255, 200, 80)) c = gfx_tema.seccion;
+  if (c) { *r = c[0]; *g = c[1]; *b = c[2]; }
+}
+void gfx_clear(int r, int g, int b) {
+  if (fondo_nat && !r && !g && !b) { memcpy(back, fondo_nat, STRIDE * H); return; }
+  for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) px(i, j, r, g, b);
+}
 void rect(int x, int y, int w, int h, int r, int g, int b) {
+  mapear(&r, &g, &b, -1);
+  int oscuro = r <= 60 && g <= 60 && b <= 60;
+  if (fondo_nat && oscuro) {   // panel oscuro sobre el fondo: vidrio semitransparente con el tinte del tema
+    int a = gfx_tema.activo ? gfx_tema.alfa : 200;
+    int pr = gfx_tema.activo ? (r + gfx_tema.panel[0]) / 2 : r, pg = gfx_tema.activo ? (g + gfx_tema.panel[1]) / 2 : g, pb = gfx_tema.activo ? (b + gfx_tema.panel[2]) / 2 : b;
+    for (int j = y < 0 ? 0 : y; j < y + h && j < H; j++) for (int i = x < 0 ? 0 : x; i < x + w && i < W; i++) {
+      int R, G, B; leer_px(i, j, &R, &G, &B);
+      px(i, j, R + (pr - R) * a / 255, G + (pg - G) * a / 255, B + (pb - B) * a / 255);
+    }
+    return;
+  }
   for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) px(i, j, r, g, b);
 }
 void frame(int x, int y, int w, int h, int t, int r, int g, int b) {
@@ -95,10 +134,15 @@ int text_w(int font, const char *s) {
 }
 int text(int x, int y, int font, int r, int g, int b, const char *s) {
   const unsigned char *p = (const unsigned char *)s;
+  mapear(&r, &g, &b, font);
   while (*p) {
     int c = next_cp(&p), gw, gh; const unsigned char *gl; glyph_info(font, c, &gl, &gw, &gh);
     for (int j = 0; j < gh; j++) for (int i = 0; i < gw; i++) {
-      int a = gl[j * gw + i]; if (a > 30) px(x + i, y + j, r * a / 255, g * a / 255, b * a / 255);
+      int a = gl[j * gw + i]; if (a <= 30) continue;
+      if (fondo_nat && (unsigned)(x + i) < (unsigned)W && (unsigned)(y + j) < (unsigned)H) {   // mezclar el borde con lo que hay debajo
+        int R, G, B; leer_px(x + i, y + j, &R, &G, &B);
+        px(x + i, y + j, R + (r - R) * a / 255, G + (g - G) * a / 255, B + (b - B) * a / 255);
+      } else px(x + i, y + j, r * a / 255, g * a / 255, b * a / 255);
     }
     x += gw;
   }

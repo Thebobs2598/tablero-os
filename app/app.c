@@ -16,15 +16,17 @@
 #include "equipo.h"
 #include "sonido.h"
 #include "radio.h"
+#include "temas.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "25"
+#define APP_VERSION "26"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
 static volatile int salir;
+static time_t guardar_en;   // ajustes: se guardan en el servidor unos segundos despues del ultimo cambio
 static void on_term(int s) { (void)s; salir = 1; }
 
 // ------------------------------------------------------------ datos compartidos con el hilo de red
@@ -402,6 +404,7 @@ static void cambiar_volumen(int d, int aviso) {
   radio_volumen(v);
   if (!radio_activa() && !solo_vibrar) vista_previa = 1;   // sin radio: bip de muestra
   if (aviso) vol_aviso_hasta = time(0) + 2;
+  guardar_en = time(0) + 3;
 }
 // cuadro flotante "Volumen N" (botones fisicos) encima de cualquier pantalla
 static void flip(void) {
@@ -411,6 +414,53 @@ static void flip(void) {
     for (int i = 0; i < 10; i++) rect(140 + i * 20, 400, 16, 14, i < volumen ? 66 : 50, i < volumen ? 165 : 50, i < volumen ? 245 : 60);
   }
   gfx_flip();
+}
+
+// ------------------------------------------------------------ pantalla "Tema y fondo"
+static int tema_sel, fondo_sel;
+#define MW 136
+#define MH 92
+static unsigned mini[NFONDOS][MW * MH]; static int mini_tema = -1;
+static Caja caja_tema(int i) { Caja c = {20 + (i % 2) * 226, 92 + (i / 2) * 56, 214, 50}; return c; }
+static Caja caja_fondo(int i) { Caja c = {20 + (i % 3) * 152, 352 + (i / 3) * 122, MW + 8, MH + 26}; return c; }
+static Caja b_tvolver = {20, 730, 440, 56};
+static void dibujar_tema(void) {
+  char t[64];
+  gfx_clear(0, 0, 0);
+  text(20, 16, F_BIG, 80, 200, 255, "Tema y fondo");
+  text(20, 64, F_SML, 255, 200, 80, "TEMA");
+  for (int i = 0; i < NTEMAS; i++) {
+    Caja c = caja_tema(i); int sel = i == tema_sel, col[3][3]; tema_colores(i, col);
+    rect(c.x, c.y, c.w, c.h, 22, 22, 26);
+    for (int k = 0; k < 3; k++) {   // muestra de colores del tema
+      int cc[3]; for (int q = 0; q < 3; q++) cc[q] = k == 0 ? col[1][q] : k == 1 ? col[2][q] : (col[2][q] + 255) / 2;
+      rect(c.x + 10 + k * 18, c.y + 15, 14, 20, cc[0], cc[1], cc[2]);
+    }
+    text(c.x + 72, c.y + 15, F_SML, 230, 230, 230, tema_nombre[i]);
+    if (sel) frame(c.x, c.y, c.w, c.h, 3, 66, 165, 245); else frame(c.x, c.y, c.w, c.h, 1, 70, 70, 80);
+  }
+  text(20, 326, F_SML, 255, 200, 80, "FONDO");
+  if (mini_tema != tema_sel) { for (int f = 0; f < NFONDOS; f++) fondo_generar(tema_sel, f, mini[f], MW, MH); mini_tema = tema_sel; }
+  for (int f = 0; f < NFONDOS; f++) {
+    Caja c = caja_fondo(f); int sel = f == fondo_sel;
+    rect(c.x, c.y, c.w, c.h, 22, 22, 26);
+    for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) { unsigned v = mini[f][y * MW + x]; px(c.x + 4 + x, c.y + 4 + y, v >> 16, (v >> 8) & 255, v & 255); }
+    snprintf(t, sizeof t, "%s", fondo_nombre[f]); text(c.x + (c.w - text_w(F_SML, t)) / 2, c.y + MH + 5, F_SML, 230, 230, 230, t);
+    if (sel) frame(c.x, c.y, c.w, c.h, 3, 66, 165, 245); else frame(c.x, c.y, c.w, c.h, 1, 70, 70, 80);
+  }
+  boton(b_tvolver, "Volver", 0);
+}
+
+// ------------------------------------------------------------ ajustes guardados en el servidor (sobreviven a reinicios)
+static void *hilo_guardar(void *arg) {
+  char *cuerpo = arg; unsigned char *b; size_t n; char err[64];
+  https_post_auth(servidor, "/api/ajustes", getenv("TABLERO_CLAVE"), "text/plain", (unsigned char *)cuerpo, strlen(cuerpo), &b, &n, 4096, err, sizeof err);
+  free(b); free(cuerpo); return 0;
+}
+static void guardar_ajustes(int bi, int ai) {
+  if (!servidor[0]) return;
+  char *c = malloc(96); snprintf(c, 96, "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d", tema_sel, fondo_sel, volumen, solo_vibrar, bi, ai);
+  pthread_t th; pthread_create(&th, 0, hilo_guardar, c); pthread_detach(th);
 }
 
 // ------------------------------------------------------------ pantalla "Radio"
@@ -515,7 +565,8 @@ int main(void) {
   int bloqueado = 0; time_t actividad = time(0), alarma_desde = 0, ultimo_dibujo = 0; time_t datos_vistos = 0;
   Caja b_brillo = {6, H - 62, 86, 50}, b_bloq = {98, H - 62, 92, 50}, b_auto = {196, H - 62, 116, 50}, b_radio = {318, H - 62, 74, 50}, b_mas = {398, H - 62, 76, 50};
   int pantalla_radio = 0;
-  Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 140, 60}, b_consumo = {170, H - 150, 140, 60}, b_volver = {320, H - 150, 140, 60};
+  Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 104, 60}, b_consumo = {130, H - 150, 104, 60}, b_tema = {240, H - 150, 104, 60}, b_volver = {350, H - 150, 110, 60};
+  int pantalla_tema = 0;
   int pantalla_consumo = 0;
   Caja b_modo = {20, 496, W - 40, 54}, b_vmenos = {20, 560, 90, 54}, b_vmas = {W - 110, 560, 90, 54};
   int pantalla_mas = 0;
@@ -570,6 +621,12 @@ int main(void) {
       toque = 0;
     }
     if (con_pend) toque = 0;
+    if (toque && !bloqueado && pantalla_tema) {
+      if (dentro(b_tvolver, tx, ty)) pantalla_tema = 0;
+      for (int i = 0; i < NTEMAS; i++) if (dentro(caja_tema(i), tx, ty) && i != tema_sel) { tema_sel = i; tema_aplicar(tema_sel, fondo_sel); guardar_en = now + 3; }
+      for (int f = 0; f < NFONDOS; f++) if (dentro(caja_fondo(f), tx, ty) && f != fondo_sel) { fondo_sel = f; tema_aplicar(tema_sel, fondo_sel); guardar_en = now + 3; }
+      toque = 0;
+    }
     if (toque && !bloqueado && pantalla_radio) {
       int paginas = (nrad + 7) / 8;
       if (dentro(b_rvolver, tx, ty)) pantalla_radio = 0;
@@ -597,15 +654,16 @@ int main(void) {
       else if (dentro(b_probar, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
       else if (dentro(b_volver, tx, ty)) pantalla_mas = 0;
       else if (dentro(b_consumo, tx, ty)) { pantalla_consumo = 1; pedir_consumo(0); }
-      else if (dentro(b_modo, tx, ty)) solo_vibrar = !solo_vibrar;
+      else if (dentro(b_tema, tx, ty)) pantalla_tema = 1;
+      else if (dentro(b_modo, tx, ty)) { solo_vibrar = !solo_vibrar; guardar_en = now + 3; }
       else if (dentro(b_vmenos, tx, ty) && !solo_vibrar) cambiar_volumen(-1, 0);
       else if (dentro(b_vmas, tx, ty) && !solo_vibrar) cambiar_volumen(+1, 0);
       toque = 0;
     }
     if (toque && !bloqueado) {
-      if (dentro(b_brillo, tx, ty)) { bi = (bi + 1) % 3; gfx_backlight(brillos[bi]); }
+      if (dentro(b_brillo, tx, ty)) { bi = (bi + 1) % 3; gfx_backlight(brillos[bi]); guardar_en = now + 3; }
       else if (dentro(b_bloq, tx, ty)) bloqueado = 1;
-      else if (dentro(b_auto, tx, ty)) ai = (ai + 1) % 5;
+      else if (dentro(b_auto, tx, ty)) { ai = (ai + 1) % 5; guardar_en = now + 3; }
       else if (dentro(b_mas, tx, ty)) pantalla_mas = 1;
       else if (dentro(b_radio, tx, ty)) { pantalla_radio = 1; if (!nrad) pedir_radios(); }
     }
@@ -618,6 +676,17 @@ int main(void) {
       datos_vistos = dt; char copia[8192]; memcpy(copia, d, sizeof copia);
       for (char *l = strtok(copia, "\n"); l; l = strtok(0, "\n")) {
         char *f[7]; int nf = campos(l, f, 7);
+        static int ajustes_aplicados;
+        if (l[0] == 'A' && nf >= 2 && !ajustes_aplicados) {
+          ajustes_aplicados = 1; int t = 0, fo = 0, v = volumen, m = solo_vibrar, b = bi, au = ai;
+          sscanf(f[1], "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d", &t, &fo, &v, &m, &b, &au);
+          if (t >= 0 && t < NTEMAS && fo >= 0 && fo < NFONDOS && (t != tema_sel || fo != fondo_sel)) { tema_sel = t; fondo_sel = fo; tema_aplicar(t, fo); }
+          if (v >= 1 && v <= 10) { volumen = v; radio_volumen(v); }
+          solo_vibrar = m ? 1 : 0;
+          if (b >= 0 && b < 3 && b != bi) { bi = b; if (!bloqueado) gfx_backlight(brillos[bi]); }
+          if (au >= 0 && au < 5) ai = au;
+          continue;
+        }
         if (l[0] == 'C' && nf >= 6) {
           const char *prev = antes(f[1], f[2]);
           int nuevo = strcmp(f[2], "espera") == 0 && (prev ? strcmp(prev, "espera") != 0 : (primera_carga ? atoi(f[3]) < 120 : 1));
@@ -724,6 +793,8 @@ int main(void) {
     }
 
 
+    if (guardar_en && now >= guardar_en) { guardar_en = 0; guardar_ajustes(bi, ai); }
+    if (pantalla_tema) { dibujar_tema(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue; }
     if (pantalla_radio) {   // ---- radio por internet
       dibujar_radio(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue;
     }
@@ -766,7 +837,7 @@ int main(void) {
         snprintf(v, sizeof v, "Volumen %d", volumen); text((W - text_w(F_SML, v)) / 2, 566, F_SML, 230, 230, 230, v);
         for (int i = 0; i < 10; i++) rect(W / 2 - 100 + i * 20, 592, 16, 10, i < volumen ? 66 : 40, i < volumen ? 165 : 40, i < volumen ? 245 : 48);
       }
-      boton(b_probar, "Probar alarma", 0); boton(b_consumo, "Consumo", 0); boton(b_volver, "Volver", 0);
+      boton(b_probar, "Probar", 0); boton(b_consumo, "Consumo", 0); boton(b_tema, "Tema", 0); boton(b_volver, "Volver", 0);
       flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
     }
     snprintf(hora, sizeof hora, "%02d:%02d", tm.tm_hour, tm.tm_min);

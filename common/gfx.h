@@ -15,3 +15,14 @@ void gfx_flip(void);
 int touch_open(void);
 int touch_poll(int *x, int *y, int *down);
 int touch_fd(void);
+// ---- temas: colores que reemplazan a los de siempre y fondo de pantalla
+typedef struct {
+  int activo;                       // 0 = colores de siempre
+  int panel[3];                     // tinte de los paneles oscuros sobre el fondo
+  int acento[3], acento2[3];        // reemplazan al azul (66,165,245) y al celeste de los titulos (80,200,255)
+  int seccion[3], reloj[3];         // titulos de seccion (255,200,80) y reloj grande
+  int alfa;                         // opacidad de los paneles sobre el fondo (0..255)
+} GfxTema;
+extern GfxTema gfx_tema;
+// fondo de pantalla: W*H pixeles 0xRRGGBB (se copia). NULL = negro liso.
+void gfx_fondo(const unsigned *rgb);

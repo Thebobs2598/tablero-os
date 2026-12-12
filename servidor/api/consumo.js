@@ -9,7 +9,7 @@
 import { redis, autorizado, limpio, medido, diaLocal } from './_comun.js';
 
 const LEER = "local o={} for i,k in ipairs(KEYS) do o[i]=redis.call('HGETALL',k) end return o";
-const FUNCIONES = ['estado', 'claude', 'permiso', 'responder', 'linea', 'radios', 'consumo', 'consumo-claude', 'medicion'];
+const FUNCIONES = ['estado', 'claude', 'permiso', 'responder', 'linea', 'radios', 'ajustes', 'consumo', 'consumo-claude', 'medicion'];
 
 async function calcular() {
   const dias = []; for (let i = 29; i >= 0; i--) dias.push(diaLocal(Date.now() - i * 86400000));

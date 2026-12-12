@@ -32,12 +32,13 @@ async function handler(req, res) {
   if (!autorizado(req, 'CLAVE_TELEFONO')) return res.status(401).send('no autorizado');
   // la app v17 pedia "esperar" y volvia a preguntar sin pausa: frenarla hasta que se actualice a v18
   if (new URL(req.url, 'http://x').searchParams.has('esperar')) await dormir(15000);
-  const ahora = Date.now(), lineas = [], sesiones = [], pend = [], tareas = {}, viejas = [];
+  const ahora = Date.now(), lineas = [], sesiones = [], pend = [], tareas = {}, viejas = []; let ajustes = '';
   try {
     const h = (await redis('HGETALL', HASH)) || [];
     for (let i = 0; i < h.length; i += 2) {
       const k = h[i], v = h[i + 1];
-      if (k.startsWith('t:')) tareas[k.slice(2)] = v;
+      if (k === 'ajustes') ajustes = /^[a-z0-9=;]{1,60}$/.test(v) ? v : '';
+      else if (k.startsWith('t:')) tareas[k.slice(2)] = v;
       else if (k.startsWith('p:')) pend.push(JSON.parse(v));
       else if (k.startsWith('s:')) { const s = JSON.parse(v); if (ahora - s.t > SEIS_HORAS) viejas.push(k, `t:${k.slice(2)}`); else sesiones.push({ id: k.slice(2), ...s }); }
     }
@@ -47,6 +48,7 @@ async function handler(req, res) {
   // con actividad reciente de Claude, el TOS pregunta seguido (para no perder solicitudes); si no, cada 30 s
   const activa = pend.length || sesiones.some((s) => s.estado !== 'termino' && ahora - s.t < 10 * 60 * 1000);
   lineas.push(`I|${activa ? 5 : 30}`);
+  if (ajustes) lineas.push(`A|${ajustes}`);
 
   pend.sort((a, b) => a.t - b.t);
   for (const p of pend.slice(0, 3)) {
