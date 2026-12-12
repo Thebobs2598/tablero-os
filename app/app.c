@@ -19,10 +19,12 @@
 #include "temas.h"
 #include "memoria.h"
 #include <fcntl.h>
+#include <sys/reboot.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "27"
+#define APP_VERSION "28"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -431,6 +433,21 @@ static void flip(void) {
   gfx_flip();
 }
 
+// ------------------------------------------------------------ apagar / reiniciar
+// Se deja todo en orden antes: radio y audio cerrados, memoria guardada y en solo lectura.
+static void apagar_tos(int reiniciar) {
+  gfx_clear(0, 0, 0);
+  const char *t = reiniciar ? "Reiniciando..." : "Apagando...";
+  text((W - text_w(F_BIG, t)) / 2, H / 2 - 16, F_BIG, 255, 255, 255, t); gfx_flip();
+  radio_parar(); usleep(400000); sonido_cerrar();
+  sync(); mount(0, "/persist", 0, MS_REMOUNT | MS_RDONLY, 0); sync();
+  sleep(1);
+  if (!reiniciar) { gfx_backlight(0); pantalla(0); }
+  reboot(reiniciar ? RB_AUTOBOOT : RB_POWER_OFF);
+  // si el kernel no apago (no deberia pasar), al menos avisar
+  pantalla(1); gfx_backlight(60); gfx_clear(0, 0, 0); text(20, H / 2, F_SML, 239, 83, 80, "No pude apagar: usa el botón de encendido"); gfx_flip(); sleep(5);
+}
+
 // ------------------------------------------------------------ pantalla "Tema y fondo"
 static int tema_sel, fondo_sel;
 #define MW 136
@@ -604,7 +621,8 @@ int main(void) {
     }
   }
   Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 104, 60}, b_consumo = {130, H - 150, 104, 60}, b_tema = {240, H - 150, 104, 60}, b_volver = {350, H - 150, 110, 60};
-  int pantalla_tema = 0;
+  int pantalla_tema = 0, confirmar = 0;   // confirmar: 1 apagar, 2 reiniciar
+  Caja b_reiniciar = {20, H - 80, 214, 60}, b_apagar = {246, H - 80, 214, 60}, b_si = {40, 430, 190, 70}, b_no = {250, 430, 190, 70};
   int pantalla_consumo = 0;
   Caja b_modo = {20, 496, W - 40, 54}, b_vmenos = {20, 560, 90, 54}, b_vmas = {W - 110, 560, 90, 54};
   int pantalla_mas = 0;
@@ -659,6 +677,11 @@ int main(void) {
       toque = 0;
     }
     if (con_pend) toque = 0;
+    if (toque && !bloqueado && confirmar) {
+      if (dentro(b_si, tx, ty)) apagar_tos(confirmar == 2);
+      confirmar = 0; toque = 0;
+    }
+    if (!pantalla_mas) confirmar = 0;
     if (toque && !bloqueado && pantalla_tema) {
       if (dentro(b_tvolver, tx, ty)) pantalla_tema = 0;
       for (int i = 0; i < NTEMAS; i++) if (dentro(caja_tema(i), tx, ty) && i != tema_sel) { tema_sel = i; tema_aplicar(tema_sel, fondo_sel); guardar_en = now + 3; }
@@ -689,6 +712,8 @@ int main(void) {
     }
     if (toque && !bloqueado && pantalla_mas) {
       if (dentro(b_buscar, tx, ty) && act_fase != ACT_REVISANDO && act_fase != ACT_DESCARGANDO && act_fase != ACT_VERIFICANDO) { act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub..."); pthread_t t; pthread_create(&t, 0, hilo_actualizar, 0); pthread_detach(t); }
+      else if (dentro(b_reiniciar, tx, ty)) confirmar = 2;
+      else if (dentro(b_apagar, tx, ty)) confirmar = 1;
       else if (dentro(b_probar, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
       else if (dentro(b_volver, tx, ty)) pantalla_mas = 0;
       else if (dentro(b_consumo, tx, ty)) { pantalla_consumo = 1; pedir_consumo(0); }
@@ -877,6 +902,16 @@ int main(void) {
         for (int i = 0; i < 10; i++) rect(W / 2 - 100 + i * 20, 592, 16, 10, i < volumen ? 66 : 40, i < volumen ? 165 : 40, i < volumen ? 245 : 48);
       }
       boton(b_probar, "Probar", 0); boton(b_consumo, "Consumo", 0); boton(b_tema, "Tema", 0); boton(b_volver, "Volver", 0);
+      boton(b_reiniciar, "Reiniciar", 0); boton(b_apagar, "Apagar", 0);
+      if (confirmar) {   // ventana de confirmacion
+        rect(20, 300, W - 40, 230, 30, 30, 38); frame(20, 300, W - 40, 230, 2, 239, 83, 80);
+        const char *q = confirmar == 1 ? "¿Apagar el TOS?" : "¿Reiniciar el TOS?";
+        text((W - text_w(F_BIG, q)) / 2, 330, F_BIG, 255, 255, 255, q);
+        const char *d = confirmar == 1 ? "Para encenderlo usa el botón de encendido" : "Vuelve en menos de un minuto";
+        text((W - text_w(F_SML, d)) / 2, 380, F_SML, 180, 180, 180, d);
+        boton(b_si, confirmar == 1 ? "Apagar" : "Reiniciar", 0); frame(b_si.x, b_si.y, b_si.w, b_si.h, 2, 239, 83, 80);
+        boton(b_no, "Cancelar", 0);
+      }
       flip(); esperar_entrada(200, touch_fd()); ultimo_dibujo = 0; continue;
     }
     snprintf(hora, sizeof hora, "%02d:%02d", tm.tm_hour, tm.tm_min);
