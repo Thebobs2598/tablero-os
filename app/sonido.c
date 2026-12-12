@@ -84,37 +84,40 @@ static int ctl_set(const char *name, const char *val) {
   return -2; // no existe
 }
 
-// aplica los <ctl name=".." val=".."/> del bloque del altavoz en /system/etc/tiny_hw.xml
+// aplica tiny_hw.xml de Samsung (formato TinyHAL de Spreadtrum):
+//   1) el primer <path> global (volumenes)
+//   2) los <private><func .../></private> (ej. "VBC Switch" = "arm": el audio lo maneja el procesador, no el modem)
+//   3) el dispositivo "speaker", ruta "on"
+static int aplicar_bloque(char *ini, char *fin, const char *etiqueta) {
+  int ok = 0; char pat[16]; snprintf(pat, sizeof pat, "<%s ", etiqueta);
+  for (char *p = ini; (p = strstr(p, pat)) && p < fin; p++) {
+    char nombre[96] = "", valor[48] = "";
+    char *z = strchr(p, '>'), *na = strstr(p, "name=\""), *va = strstr(p, "val=\"");
+    if (na && na < z) sscanf(na + 6, "%95[^\"]", nombre);
+    if (va && va < z) sscanf(va + 5, "%47[^\"]", valor);
+    if (nombre[0] && valor[0] && ctl_set(nombre, valor) == 0) ok++;
+  }
+  return ok;
+}
 static int ruta_samsung(void) {
   FILE *f = fopen("/system/etc/tiny_hw.xml", "r"); if (!f) return -1;
   static char x[65536]; int n = fread(x, 1, sizeof x - 1, f); fclose(f); x[n > 0 ? n : 0] = 0;
   int ok = 0;
-  // controles de inicio (fuera de <device>) y los del dispositivo "speaker", ruta "on"
-  char *dev = strstr(x, "name=\"speaker\""); if (!dev) dev = strstr(x, "name=\"Speaker\"");
-  // solo los controles globales (antes del primer <device>), no los de otros dispositivos ni sus rutas "off"
-  char *primer = strstr(x, "<device"); char *ini = x, *fin = primer ? primer : (dev ? dev : x + n);
-  for (int pasada = 0; pasada < 2; pasada++) {
-    if (pasada == 1) {
-      if (!dev) break;
-      ini = strstr(dev, "name=\"on\""); if (!ini) break;
-      fin = strstr(ini, "</path>"); if (!fin) break;
-    }
-    for (char *p = ini; (p = strstr(p, "<ctl ")) && p < fin; p++) {
-      char nombre[96] = "", valor[48] = "";
-      char *a = strstr(p, "name=\""), *b = strstr(p, "val=\""), *z = strchr(p, '>');
-      if (a && a < z) sscanf(a + 6, "%95[^\"]", nombre);
-      if (b && b < z) sscanf(b + 5, "%47[^\"]", valor);
-      if (nombre[0] && valor[0] && ctl_set(nombre, valor) == 0) ok++;
-    }
-  }
+  char *primer_dev = strstr(x, "<device"); if (!primer_dev) primer_dev = x + n;
+  char *p0 = strstr(x, "<path>"), *p1 = p0 ? strstr(p0, "</path>") : 0;
+  if (p0 && p1 && p0 < primer_dev) ok += aplicar_bloque(p0, p1, "ctl");
+  ok += aplicar_bloque(x, primer_dev, "func");
+  char *dev = strstr(x, "<device name=\"speaker\"");
+  if (dev) { char *on = strstr(dev, "name=\"on\""), *fin = on ? strstr(on, "</path>") : 0; if (on && fin) ok += aplicar_bloque(on, fin, "ctl"); }
   return ok;
 }
 
 static int ruta_conocida(void) {
   static const char *c[][2] = {
-    {"Speaker Function", "1"}, {"Speaker Mute", "0"}, {"SPKL Mute", "0"}, {"SPKR Mute", "0"},
-    {"DACLSPKL Switch", "1"}, {"DACRSPKL Switch", "1"}, {"Spk PA Switch", "1"}, {"VBC Switch", "1"},
-    {"DACL Playback Volume", "max"}, {"DACR Playback Volume", "max"}, {"SPKL Playback Volume", "max"}, {"SPKR Playback Volume", "max"},
+    // respaldo si no hay tiny_hw.xml (mismos valores que usa Android en este telefono)
+    {"VBC Switch", "arm"}, {"Inter PA Config", "304"}, {"Speaker Mute", "0"},
+    {"SPKL Mixer DACLSPKL Switch", "1"}, {"SPKL Mixer DACRSPKL Switch", "1"}, {"Speaker Function", "1"},
+    {"SPKL Playback Volume", "12"}, {"DACL Playback Volume", "6"}, {"DACR Playback Volume", "6"},
   };
   int ok = 0;
   for (unsigned i = 0; i < sizeof c / sizeof c[0]; i++) if (ctl_set(c[i][0], c[i][1]) == 0) ok++;
@@ -217,7 +220,7 @@ static int preparado = -1;
 int sonido_preparar(void) {
   if (preparado >= 0) return preparado;
   int c = ctl_open();
-  int rs = c == 0 ? ruta_samsung() : -1, rc = c == 0 ? ruta_conocida() : -1;
+  int rs = c == 0 ? ruta_samsung() : -1, rc = c == 0 && rs <= 0 ? ruta_conocida() : 0;
   kmsg_marcar();
   int p = pcm_open();
   char kern[200]; kmsg_resumen(kern, sizeof kern);

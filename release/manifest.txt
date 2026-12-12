@@ -1,3 +1,3 @@
-version=10
-sha256=ddeac0acd6f7f4d06617e4f1b33165c9aa671f7194fa449d4d1a8d0b32e6d195
+version=11
+sha256=e55a9cb508d13fcc7964a4ab67992148e4d6fd34ff5b35ef999e9fbd680a449d
 archivo=tablero-app
