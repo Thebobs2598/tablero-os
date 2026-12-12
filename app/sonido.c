@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 // Sonido sin Android: ALSA directo por ioctl (como tinyalsa, en pequeño).
 // 1) enciende la ruta al altavoz con los controles del mezclador (tiny_hw.xml de Samsung si existe,
 //    si no, una lista de controles conocidos del codec sprd)
@@ -10,12 +11,13 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/ioctl.h>
+
 #include <unistd.h>
 #include <errno.h>
 #include <poll.h>
 #include <sound/asound.h>
 
-char sonido_diag[220] = "sin probar";
+char sonido_diag[420] = "sin probar";
 
 static int abrir(const char *a, const char *b, int fl) { int fd = open(a, fl); if (fd < 0) fd = open(b, fl); return fd; }
 
@@ -135,7 +137,7 @@ static void intervalo_libre(struct snd_pcm_hw_params *p) {
 }
 
 static int pcm_fd = -1, tasa = 44100, canales = 2;
-static char pcm_nombre[24];
+static char pcm_nombre[48], pcm_periodo[24];
 static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   int fd = abrir(a, b, O_RDWR | O_NONBLOCK); if (fd < 0) return errno == ENOENT ? -1 : -(1000 + errno);
   struct snd_pcm_hw_params hw; intervalo_libre(&hw);
@@ -146,16 +148,23 @@ static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   intervalo(&hw, SNDRV_PCM_HW_PARAM_SAMPLE_BITS, 16);
   intervalo(&hw, SNDRV_PCM_HW_PARAM_FRAME_BITS, 16 * ch);
   intervalo(&hw, SNDRV_PCM_HW_PARAM_RATE, rate);
-  // primero refinar (el kernel ajusta periodo y buffer a lo que soporta) y luego fijar
-  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &hw) < 0) { int e = errno; close(fd); return -(2000 + e); }
-  struct snd_interval *ps = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
-  struct snd_interval *pe = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
-  unsigned want = 1024; if (want < ps->min) want = ps->min; if (want > ps->max) want = ps->max;
-  intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, want);
-  unsigned np = 4; if (np < pe->min) np = pe->min; if (np > pe->max) np = pe->max;
-  intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIODS, np);
-  hw.rmask = ~0u;
-  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { int e = errno; close(fd); return -(3000 + e); }
+  // dejar que el kernel elija periodo y buffer (como hace Android); si no acepta, probar 1024 x 4
+  struct snd_pcm_hw_params copia = hw;
+  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) {
+    int e1 = errno; hw = copia;
+    if (ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &hw) < 0) { int e = errno; close(fd); return -(2000 + e); }
+    struct snd_interval *ps = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
+    struct snd_interval *pe = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
+    unsigned want = 1024; if (want < ps->min) want = ps->min; if (want > ps->max) want = ps->max;
+    unsigned np = 4; if (np < pe->min) np = pe->min; if (np > pe->max) np = pe->max;
+    intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, want); intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIODS, np);
+    hw.rmask = ~0u;
+    if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { close(fd); return -(3000 + e1); }
+  }
+  unsigned want = hw.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+  unsigned np = hw.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+  if (!want) want = 1024; if (!np) np = 4;
+  snprintf(pcm_periodo, sizeof pcm_periodo, " %ux%u", want, np);
   struct snd_pcm_sw_params sw; memset(&sw, 0, sizeof sw);
   sw.tstamp_mode = SNDRV_PCM_TSTAMP_NONE; sw.period_step = 1; sw.avail_min = want;
   sw.start_threshold = want; sw.stop_threshold = want * np; sw.boundary = want * np;
@@ -176,7 +185,7 @@ static int pcm_open(void) {
     for (int r = 0; r < 2; r++) for (int k = 0; k < 2; k++) {
       char a[48], b[48]; snprintf(a, sizeof a, "/dev/snd/pcmC%dD%dp", card, dev); snprintf(b, sizeof b, "/dev/pcmC%dD%dp", card, dev);
       int e = pcm_probar(a, b, rates[r], chs[k]);
-      if (e == 0) { snprintf(pcm_nombre, sizeof pcm_nombre, "C%dD%d %dHz %dch", card, dev, rates[r], chs[k]); return 0; }
+      if (e == 0) { snprintf(pcm_nombre, sizeof pcm_nombre, "C%dD%d %dHz %dch%s", card, dev, rates[r], chs[k], pcm_periodo); return 0; }
       if (e == -1) break;            // ese dispositivo no existe
       if (!primero) { primero = e; char t[20]; snprintf(t, sizeof t, "D%d:%d ", dev, -e); strncat(pcm_intentos, t, sizeof pcm_intentos - strlen(pcm_intentos) - 1); }
       ultimo = e;
@@ -185,14 +194,34 @@ static int pcm_open(void) {
   return ultimo;
 }
 
+// lee los mensajes nuevos del kernel sobre sonido (explican por que el chip rechaza algo)
+static int kmsg_fd = -1;
+static void kmsg_marcar(void) { kmsg_fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK); if (kmsg_fd >= 0) lseek(kmsg_fd, 0, SEEK_END); }
+static void kmsg_resumen(char *out, int n) {
+  out[0] = 0; if (kmsg_fd < 0) return;
+  char rec[1024], ultimo[160] = "";
+  int k;
+  while ((k = read(kmsg_fd, rec, sizeof rec - 1)) > 0) {
+    rec[k] = 0; char *m = strchr(rec, ';'); m = m ? m + 1 : rec;
+    char *z = strchr(m, '\n'); if (z) *z = 0;
+    if (strcasestr(m, "vbc") || strcasestr(m, "pcm") || strcasestr(m, "asoc") || strcasestr(m, "codec") || strcasestr(m, "audio") || strcasestr(m, "dai") || strcasestr(m, "dma"))
+      snprintf(ultimo, sizeof ultimo, "%s", m);
+  }
+  close(kmsg_fd); kmsg_fd = -1;
+  if (ultimo[0]) snprintf(out, n, " | kernel: %s", ultimo);
+}
+
 static int preparado = -1;
 int sonido_preparar(void) {
   if (preparado >= 0) return preparado;
   int c = ctl_open();
   int rs = c == 0 ? ruta_samsung() : -1, rc = c == 0 ? ruta_conocida() : -1;
+  kmsg_marcar();
   int p = pcm_open();
+  char kern[200]; kmsg_resumen(kern, sizeof kern);
   snprintf(sonido_diag, sizeof sonido_diag, "tarjetas %s| usa %d: %d controles, xml %d, lista %d | pcm %s%s",
            tarjetas, tarjeta, ctl_n, rs, rc, p == 0 ? "ok " : p == -1 ? "no existe" : "fallo ", p == 0 ? pcm_nombre : pcm_intentos);
+  if (p != 0) strncat(sonido_diag, kern, sizeof sonido_diag - strlen(sonido_diag) - 1);
   preparado = p == 0 ? 0 : -1;
   return preparado;
 }
