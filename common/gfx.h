@@ -26,3 +26,5 @@ typedef struct {
 extern GfxTema gfx_tema;
 // fondo de pantalla: W*H pixeles 0xRRGGBB (se copia). NULL = negro liso.
 void gfx_fondo(const unsigned *rgb);
+// copia de lo que se ve en pantalla, en RGB (3 bytes por pixel, W*H*3)
+void gfx_captura(unsigned char *rgb);

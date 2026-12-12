@@ -189,3 +189,16 @@ int touch_poll(int *x, int *y, int *down) {
 }
 
 int touch_fd(void) { return tfd; }
+
+void gfx_captura(unsigned char *rgb) {
+#ifdef SIM
+  unsigned char *src = back;
+#else
+  unsigned char *src = fbm ? fbm : back;
+#endif
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+    unsigned char *p = src + y * STRIDE + x * (BPP / 8), *o = rgb + (y * W + x) * 3;
+    if (BPP == 16) { unsigned short v = *(unsigned short *)p; o[0] = (v >> 11) << 3; o[1] = ((v >> 5) & 63) << 2; o[2] = (v & 31) << 3; continue; }
+    unsigned v = *(unsigned *)p; o[0] = (v >> vi.blue.offset) & 255; o[1] = (v >> vi.green.offset) & 255; o[2] = (v >> vi.red.offset) & 255;
+  }
+}

@@ -18,13 +18,14 @@
 #include "radio.h"
 #include "temas.h"
 #include "memoria.h"
+#include "captura.h"
 #include <fcntl.h>
 #include <sys/reboot.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "28"
+#define APP_VERSION "29"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -424,7 +425,25 @@ static void cambiar_volumen(int d, int aviso) {
   guardar_en = time(0) + 3;
 }
 // cuadro flotante "Volumen N" (botones fisicos) encima de cualquier pantalla
+static char tecla_aviso[64]; static time_t tecla_aviso_hasta;
 static void flip(void) {
+  int seg = captura_grabando();
+  if (seg) {   // grabando: punto rojo y tiempo arriba a la derecha
+    char t[24]; snprintf(t, sizeof t, "REC %d:%02d", (seg - 1) / 60, (seg - 1) % 60);
+    int x = W - 22 - text_w(F_SML, t); rect(x - 34, 6, text_w(F_SML, t) + 46, 30, 20, 0, 0); frame(x - 34, 6, text_w(F_SML, t) + 46, 30, 1, 239, 83, 80);
+    if (seg % 2) for (int dy = -7; dy <= 7; dy++) for (int dx = -7; dx <= 7; dx++) if (dx * dx + dy * dy <= 49) px(x - 18 + dx, 21 + dy, 239, 83, 80);
+    text(x, 11, F_SML, 255, 255, 255, t);
+  }
+  {   // avisos de captura o de teclas, abajo
+    char t[96]; int c = 0; captura_aviso(t, sizeof t, &c);
+    if (!t[0] && time(0) <= tecla_aviso_hasta) snprintf(t, sizeof t, "%s", tecla_aviso);
+    if (t[0]) {
+      int w = text_w(F_SML, t) + 32; if (w > W - 20) w = W - 20;
+      rect((W - w) / 2, H - 120, w, 40, 24, 26, 34);
+      frame((W - w) / 2, H - 120, w, 40, 2, c == 1 ? 102 : c == 2 ? 239 : 66, c == 1 ? 187 : c == 2 ? 83 : 165, c == 1 ? 106 : c == 2 ? 80 : 245);
+      text((W - text_w(F_SML, t)) / 2 > 14 ? (W - text_w(F_SML, t)) / 2 : 14, H - 110, F_SML, 240, 240, 240, t);
+    }
+  }
   if (time(0) <= vol_aviso_hasta) {
     rect(90, 330, 300, 110, 20, 22, 30); frame(90, 330, 300, 110, 2, 66, 165, 245);
     char t[24]; snprintf(t, sizeof t, "Volumen %d", volumen); text(240 - text_w(F_BIG, t) / 2, 346, F_BIG, 255, 255, 255, t);
@@ -439,6 +458,7 @@ static void apagar_tos(int reiniciar) {
   gfx_clear(0, 0, 0);
   const char *t = reiniciar ? "Reiniciando..." : "Apagando...";
   text((W - text_w(F_BIG, t)) / 2, H / 2 - 16, F_BIG, 255, 255, 255, t); gfx_flip();
+  if (captura_grabando()) { captura_video(); sleep(8); }   // terminar y subir el video en curso
   radio_parar(); usleep(400000); sonido_cerrar();
   sync(); mount(0, "/persist", 0, MS_REMOUNT | MS_RDONLY, 0); sync();
   sleep(1);
@@ -648,6 +668,13 @@ int main(void) {
     int con_pend = pend_id[0] != 0;
     if (resp_estado == 3 && !strcmp(respondido_id, pend_id)) { respondido_id[0] = 0; resp_estado = 0; }   // fallo el envio: dejar reintentar
 
+    if (tecla && !bloqueado && !alarma_on && tecla != KEY_POWER && tecla != KEY_VOLUMEUP && tecla != KEY_VOLUMEDOWN) {
+      if (tecla == KEY_HOMEPAGE || tecla == KEY_HOME) { captura_config(servidor, getenv("TABLERO_CLAVE")); captura_foto(); }
+      else if (tecla == 254 || tecla == KEY_MENU || tecla == KEY_APPSELECT || tecla == KEY_COMPOSE) { captura_config(servidor, getenv("TABLERO_CLAVE")); captura_video(); }
+      else if (tecla == KEY_BACK) { pantalla_mas = pantalla_consumo = pantalla_radio = pantalla_tema = 0; confirmar = 0; }
+      else { snprintf(tecla_aviso, sizeof tecla_aviso, "Tecla %d sin uso", tecla); tecla_aviso_hasta = now + 2; }
+      actividad = now; tecla = 0; ultimo_dibujo = 0;
+    }
     if ((tecla == KEY_VOLUMEUP || tecla == KEY_VOLUMEDOWN) && !alarma_on) {
       cambiar_volumen(tecla == KEY_VOLUMEUP ? +1 : -1, !bloqueado);   // bloqueado: cambia sin encender la pantalla
       if (!bloqueado) actividad = now;

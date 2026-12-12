@@ -46,7 +46,7 @@ int net_sync_time(void) {
   return -1;
 }
 
-volatile size_t net_recibido, net_total;   // progreso de la descarga en curso
+volatile size_t net_recibido, net_total, net_enviado;   // progreso de la descarga en curso
 #include <pthread.h>
 static mbedtls_x509_crt cacert; static int ca_estado;   // 0 sin cargar, 1 ok, -1 error
 static pthread_once_t ca_una_vez = PTHREAD_ONCE_INIT;
@@ -84,7 +84,13 @@ static int https_req(const char *method, const char *host, const char *path, con
   if (data) rl += snprintf(req + rl, sizeof req - rl, "Content-Type: %s\r\nContent-Length: %zu\r\n", ctype ? ctype : "application/json", dlen);
   rl += snprintf(req + rl, sizeof req - rl, "\r\n");
   if (mbedtls_ssl_write(&ssl, (unsigned char *)req, rl) < 0) { snprintf(err, errlen, "error al enviar"); goto out; }
-  if (data && dlen && mbedtls_ssl_write(&ssl, data, dlen) < 0) { snprintf(err, errlen, "error al enviar"); goto out; }
+  // TLS manda como mucho 16 KB por registro: enviar el cuerpo completo en partes (capturas y video pesan MB)
+  for (size_t env = 0; data && env < dlen; ) {
+    ret = mbedtls_ssl_write(&ssl, data + env, dlen - env);
+    if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+    if (ret <= 0) { snprintf(err, errlen, "error al enviar"); goto out; }
+    env += ret; net_enviado = env;
+  }
 
   size_t cap = 65536, n = 0; unsigned char *buf = malloc(cap);
   net_recibido = 0; net_total = 0;
