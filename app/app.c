@@ -17,15 +17,18 @@
 #include "sonido.h"
 #include "radio.h"
 #include "temas.h"
+#include "memoria.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "26"
+#define APP_VERSION "27"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
 static volatile int salir;
+static int ajustes_aplicados;   // ya se aplicaron (de la memoria o del servidor): el servidor no los pisa
+static volatile int datos_de_memoria;   // lo que se ve vino de la memoria (sin conexion): no hacer sonar alarmas viejas
 static time_t guardar_en;   // ajustes: se guardan en el servidor unos segundos despues del ultimo cambio
 static void on_term(int s) { (void)s; salir = 1; }
 
@@ -114,6 +117,7 @@ static void *hilo_red(void *arg) {
       if (https_get(REPO_HOST, CONFIG_PATH, &b, &n, 4096, err, sizeof err) == 200) {
         cfg_t = time(0);
         for (char *l = strtok((char *)b, "\n"); l; l = strtok(0, "\n")) sscanf(l, "servidor=%127s", servidor);
+        if (servidor[0]) memoria_guardar("servidor.txt", servidor, strlen(servidor));
       }
       free(b);
     }
@@ -125,7 +129,14 @@ static void *hilo_red(void *arg) {
       int code = https_get_auth(servidor, "/api/estado", clave, &b, &n, 12000, err, sizeof err);
       if (code == 200) {
         char *iv = strstr((char *)b, "I|"); if (iv) { int s = atoi(iv + 2); if (s >= 3 && s <= 120) intervalo = s; }
-        pthread_mutex_lock(&mx); snprintf(datos, sizeof datos, "%s", (char *)b); datos_t = time(0); aviso[0] = 0; pthread_mutex_unlock(&mx);
+        pthread_mutex_lock(&mx); snprintf(datos, sizeof datos, "%s", (char *)b); datos_t = time(0); aviso[0] = 0; datos_de_memoria = 0; pthread_mutex_unlock(&mx);
+        static time_t guardado; if (time(0) - guardado > 120) {   // copia en memoria cada 2 min (sin solicitudes pendientes)
+          guardado = time(0); static char c[8192]; int k = 0;
+          for (char *l = (char *)b; *l && k < (int)sizeof c - 200; ) { char *z = strchr(l, '\n'); int len = z ? (int)(z - l) : (int)strlen(l);
+            if (!(l[0] == 'P' || l[0] == 'Q') && k + len + 1 < (int)sizeof c) { memcpy(c + k, l, len); c[k + len] = '\n'; k += len + 1; }
+            l += len + (z ? 1 : 0); }
+          memoria_guardar("datos.txt", c, k);
+        }
       } else if (code == 401) snprintf(msg, sizeof msg, "El servidor rechazo la clave");
       else if (code < 0) snprintf(msg, sizeof msg, "Red: %.60s", err);
       else snprintf(msg, sizeof msg, "Servidor respondio %d", code);
@@ -249,8 +260,12 @@ static void *hilo_consumo(void *arg) {
   const char *clave = getenv("TABLERO_CLAVE");
   const char *ruta = consumo_pestana ? "/api/consumo-claude" : consumo_forzar ? "/api/consumo?forzar=1" : "/api/consumo";
   int code = https_get_auth(servidor, ruta, clave, &b, &n, 16000, err, sizeof err);
+  const char *arch = consumo_pestana ? "consumo-claude.txt" : "consumo-vercel.txt";
+  if (code == 200) memoria_guardar(arch, b, n);
+  static char g[16384]; int hay_copia = code != 200 && memoria_leer(arch, g, sizeof g, 0) > 0;
   pthread_mutex_lock(&mxc);
-  if (code == 200) { snprintf(consumo_txt, sizeof consumo_txt, "%s", (char *)b); consumo_estado = 2; }
+  if (hay_copia) { snprintf(consumo_txt, sizeof consumo_txt, "%sE|Sin conexión: datos guardados\n", g); consumo_estado = 2; }
+  else if (code == 200) { snprintf(consumo_txt, sizeof consumo_txt, "%s", (char *)b); consumo_estado = 2; }
   else { if (code < 0) snprintf(consumo_err, sizeof consumo_err, "%.80s", err); else snprintf(consumo_err, sizeof consumo_err, "El servidor respondió %d", code); consumo_estado = 3; }
   pthread_mutex_unlock(&mxc);
   free(b); return 0;
@@ -458,8 +473,9 @@ static void *hilo_guardar(void *arg) {
   free(b); free(cuerpo); return 0;
 }
 static void guardar_ajustes(int bi, int ai) {
-  if (!servidor[0]) return;
   char *c = malloc(96); snprintf(c, 96, "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d", tema_sel, fondo_sel, volumen, solo_vibrar, bi, ai);
+  memoria_guardar("ajustes.txt", c, strlen(c));
+  if (!servidor[0]) { free(c); return; }
   pthread_t th; pthread_create(&th, 0, hilo_guardar, c); pthread_detach(th);
 }
 
@@ -470,6 +486,11 @@ static volatile int radios_estado; static char radios_err[96]; static int rad_pa
 static void *hilo_radios(void *arg) {
   (void)arg; unsigned char *b; size_t n; char err[96];
   int code = https_get_auth(servidor, "/api/radios", getenv("TABLERO_CLAVE"), &b, &n, 65536, err, sizeof err);
+  if (code == 200 && !strncmp((char *)b, "S|", 2)) memoria_guardar("radios.txt", b, n);
+  int de_memoria = 0;
+  if (code != 200) {   // sin conexion: usar la lista guardada
+    static char g[65536]; if (memoria_leer("radios.txt", g, sizeof g, 0) > 0) { free(b); b = (unsigned char *)strdup(g); code = 200; de_memoria = 1; }
+  }
   if (code == 200) {
     int k = 0;
     for (char *l = strtok((char *)b, "\n"); l && k < NRAD; l = strtok(0, "\n")) {
@@ -480,6 +501,7 @@ static void *hilo_radios(void *arg) {
       snprintf(rad_nom[k], 44, "%s", f[1]); snprintf(rad_url[k], 404, "%s", f[2]); rad_kbps[k] = atoi(f[3]); snprintf(rad_ciudad[k], 24, "%s", f[4]); k++;
     }
     nrad = k; radios_estado = k ? 2 : 3; if (!k && !radios_err[0]) snprintf(radios_err, sizeof radios_err, "La lista llegó vacía");
+    if (de_memoria) radios_estado = 3, snprintf(radios_err, sizeof radios_err, "Sin conexión: lista guardada");
   } else { if (code < 0) snprintf(radios_err, sizeof radios_err, "%.80s", err); else snprintf(radios_err, sizeof radios_err, "El servidor respondió %d", code); radios_estado = 3; }
   free(b); return 0;
 }
@@ -545,6 +567,11 @@ int main(void) {
   setenv("TZ", "UTC+5", 1); tzset();      // Ecuador continental, sin horario de verano
   if (gfx_open() < 0) return 1;
   touch_open(); botones_abrir();
+  if (memoria_iniciar() == 0) {
+    char g[8192]; time_t cuando;
+    if (memoria_leer("servidor.txt", g, 128, 0) > 0) sscanf(g, "%127s", servidor);
+    if (memoria_leer("datos.txt", g, sizeof g, &cuando) > 0) { snprintf(datos, sizeof datos, "%s", g); datos_t = cuando; datos_de_memoria = 1; }
+  }
 #ifdef SIM
   snprintf(datos, sizeof datos, "C|tmercator|trabajando|12|Edit: page.tsx|arregla el panel administrativo de pedidos\nC|replicador-ninjatrader|espera|95|Claude needs your permission to use Bash|sube la version 2.1\nV|tmercator|READY|prod|420|arregla panel admin|main\nV|tablero-os-servidor|BUILDING|preview|30|servidor de estado|main\n");
   datos_t = time(0); aviso[0] = 0;
@@ -565,6 +592,17 @@ int main(void) {
   int bloqueado = 0; time_t actividad = time(0), alarma_desde = 0, ultimo_dibujo = 0; time_t datos_vistos = 0;
   Caja b_brillo = {6, H - 62, 86, 50}, b_bloq = {98, H - 62, 92, 50}, b_auto = {196, H - 62, 116, 50}, b_radio = {318, H - 62, 74, 50}, b_mas = {398, H - 62, 76, 50};
   int pantalla_radio = 0;
+  {   // ajustes guardados en la memoria del TOS (sin esperar al servidor)
+    char g[96]; int t = 0, fo = 0, v = volumen, m = 0, b = bi, au = ai;
+    if (memoria_leer("ajustes.txt", g, sizeof g, 0) > 0 && sscanf(g, "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d", &t, &fo, &v, &m, &b, &au) >= 2) {
+      ajustes_aplicados = 1;
+      if (t >= 0 && t < NTEMAS && fo >= 0 && fo < NFONDOS) { tema_sel = t; fondo_sel = fo; tema_aplicar(t, fo); }
+      if (v >= 1 && v <= 10) { volumen = v; radio_volumen(v); }
+      solo_vibrar = m ? 1 : 0;
+      if (b >= 0 && b < 3) { bi = b; gfx_backlight(brillos[bi]); }
+      if (au >= 0 && au < 5) ai = au;
+    }
+  }
   Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 104, 60}, b_consumo = {130, H - 150, 104, 60}, b_tema = {240, H - 150, 104, 60}, b_volver = {350, H - 150, 110, 60};
   int pantalla_tema = 0;
   int pantalla_consumo = 0;
@@ -676,7 +714,6 @@ int main(void) {
       datos_vistos = dt; char copia[8192]; memcpy(copia, d, sizeof copia);
       for (char *l = strtok(copia, "\n"); l; l = strtok(0, "\n")) {
         char *f[7]; int nf = campos(l, f, 7);
-        static int ajustes_aplicados;
         if (l[0] == 'A' && nf >= 2 && !ajustes_aplicados) {
           ajustes_aplicados = 1; int t = 0, fo = 0, v = volumen, m = solo_vibrar, b = bi, au = ai;
           sscanf(f[1], "t=%d;f=%d;v=%d;m=%d;b=%d;a=%d", &t, &fo, &v, &m, &b, &au);
@@ -690,7 +727,7 @@ int main(void) {
         if (l[0] == 'C' && nf >= 6) {
           const char *prev = antes(f[1], f[2]);
           int nuevo = strcmp(f[2], "espera") == 0 && (prev ? strcmp(prev, "espera") != 0 : (primera_carga ? atoi(f[3]) < 120 : 1));
-          if (nuevo) {
+          if (nuevo && !datos_de_memoria) {
             int permiso = strcasestr(f[4], "permission") || strcasestr(f[4], "permiso");
             snprintf(alarma_proy, sizeof alarma_proy, "%s", f[1]);
             snprintf(alarma_txt, sizeof alarma_txt, "%s", permiso ? "Claude necesita tu permiso" : "Claude espera tu respuesta");
@@ -811,7 +848,9 @@ int main(void) {
       int yy = 70;
       snprintf(v, sizeof v, "App v%s · Base %s", APP_VERSION, base); text(20, yy, F_SML, 230, 230, 230, v); yy += 26;
       snprintf(v, sizeof v, "WiFi %s · IP %s", w, ip); recortar(v, 44); text(20, yy, F_SML, 230, 230, 230, v); yy += 26;
-      if (bat >= 0) { snprintf(v, sizeof v, "Batería %d%%%s", bat, carg ? " (cargando)" : ""); text(20, yy, F_SML, 230, 230, 230, v); } yy += 26;
+      { const char *me = memoria_estado(); if (!strncmp(me, "CACHE · ", 9)) me += 9;
+        if (bat >= 0) snprintf(v, sizeof v, "Batería %d%%%s · Memoria: %s", bat, carg ? "+" : "", me); else snprintf(v, sizeof v, "Memoria: %s", me);
+        recortar(v, 44); text(20, yy, F_SML, 230, 230, 230, v); } yy += 26;
       snprintf(v, sizeof v, "Servidor: %s", av[0] ? av : dt ? "conectado" : "esperando..."); recortar(v, 44); text(20, yy, F_SML, 230, 230, 230, v); yy += 40;
       text(20, yy, F_SML, 255, 200, 80, "ACTUALIZACIÓN AUTOMÁTICA (cada 5 min)"); yy += 24;
       snprintf(v, sizeof v, "Último resultado: %s", updb); recortar(v, 44); text(20, yy, F_SML, 180, 180, 180, v); yy += 40;

@@ -3,6 +3,8 @@
 // 2) pone la hora por internet
 // 3) descarga la app del tablero desde GitHub (release/manifest.txt) y la ejecuta
 // 4) cada 5 minutos revisa si hay una version nueva; si la nueva falla, vuelve a la anterior
+// base-6: memoria permanente en la particion CACHE (/persist). Guarda la ultima app que funciono 60 s y la arranca
+//         al encender aunque no haya internet. La hora se guarda en el reloj del telefono (RTC).
 #include "hw.c"
 #include "../common/gfx.h"
 #include "../common/net.h"
@@ -10,7 +12,8 @@
 
 #define REPO_HOST "raw.githubusercontent.com"
 #define REPO_PATH "/Thebobs2598/tablero-os/main/release/"
-#define BASE_VERSION "base-5"
+#define BASE_VERSION "base-6"
+#include <linux/rtc.h>
 
 static char upd_state[96] = "sin revisar", app_ver[32] = "", bad_ver[32] = "", prev_ver[32] = "";
 static pid_t app_pid; static double app_start; static int app_exited, wpa_exited, wpa_status;
@@ -77,6 +80,76 @@ static void check_update(void) {
   snprintf(upd_state, sizeof upd_state, "actualizada a v%s", ver);
 }
 
+// ---- memoria permanente y reloj del telefono
+static int persist_ok; static char persist_ver[32];
+static int copiar(const char *de, const char *a, int modo) {
+  int i = open(de, O_RDONLY); if (i < 0) return -1;
+  char t[200]; snprintf(t, sizeof t, "%s.tmp", a);
+  int o = open(t, O_WRONLY | O_CREAT | O_TRUNC, modo); if (o < 0) { close(i); return -1; }
+  static char b[65536]; int n, ok = 0;
+  while ((n = read(i, b, sizeof b)) > 0) if (write(o, b, n) != n) { ok = -1; break; }
+  fsync(o); close(o); close(i);
+  if (ok) { unlink(t); return -1; }
+  return rename(t, a);
+}
+static int sha_archivo(const char *p, char *out) {
+  int fd = open(p, O_RDONLY); if (fd < 0) return -1;
+  mbedtls_sha256_context c; mbedtls_sha256_init(&c); mbedtls_sha256_starts_ret(&c, 0);
+  static unsigned char b[65536]; int n; while ((n = read(fd, b, sizeof b)) > 0) mbedtls_sha256_update_ret(&c, b, n);
+  close(fd); unsigned char h[32]; mbedtls_sha256_finish_ret(&c, h); mbedtls_sha256_free(&c);
+  for (int i = 0; i < 32; i++) sprintf(out + 2 * i, "%02x", h[i]);
+  return 0;
+}
+static void montar_persist(void) {
+  char dev[64]; mkdir("/persist", 0755);
+  for (int t = 0; t < 10 && !persist_ok; t++) {
+    if (find_part("CACHE", dev, sizeof dev) && mount(dev, "/persist", "ext4", MS_NOATIME | MS_NODEV | MS_NOSUID, 0) == 0) persist_ok = 1;
+    else usleep(300000);
+  }
+  if (!persist_ok) { addlog("memoria CACHE no disponible"); return; }
+  mkdir("/persist/tos", 0700); mkdir("/persist/tos/app", 0700);
+  addlog("memoria permanente lista");
+}
+// guarda la app que esta corriendo (ya funciono 60 s) para poder arrancar sin internet
+static void guardar_app(void) {
+  if (!persist_ok || !app_ver[0] || !strcmp(persist_ver, app_ver)) return;
+  char de[64], sha[65]; snprintf(de, sizeof de, "/tmp/app-%s", app_ver);
+  if (sha_archivo(de, sha) || copiar(de, "/persist/tos/app/tablero-app", 0700)) { addlog("no pude guardar la app"); snprintf(persist_ver, sizeof persist_ver, "%s", app_ver); return; }
+  FILE *f = fopen("/persist/tos/app/version.txt.tmp", "w");
+  if (f) { fprintf(f, "version=%s\nsha256=%s\n", app_ver, sha); fflush(f); fsync(fileno(f)); fclose(f); rename("/persist/tos/app/version.txt.tmp", "/persist/tos/app/version.txt"); }
+  snprintf(persist_ver, sizeof persist_ver, "%s", app_ver);
+  char m[64]; snprintf(m, sizeof m, "app v%s guardada en memoria", app_ver); addlog(m);
+}
+// arranca la app guardada (verificando su sha256) sin esperar al WiFi
+static int arrancar_guardada(void) {
+  if (!persist_ok) return 0;
+  char ver[32] = "", sha[80] = "", l[128], got[65];
+  FILE *f = fopen("/persist/tos/app/version.txt", "r"); if (!f) return 0;
+  while (fgets(l, sizeof l, f)) { sscanf(l, "version=%31s", ver); sscanf(l, "sha256=%79s", sha); }
+  fclose(f);
+  if (!ver[0] || sha_archivo("/persist/tos/app/tablero-app", got) || strcmp(got, sha)) { addlog("app guardada dañada"); return 0; }
+  char a[64]; snprintf(a, sizeof a, "/tmp/app-%s", ver);
+  if (copiar("/persist/tos/app/tablero-app", a, 0755)) return 0;
+  snprintf(persist_ver, sizeof persist_ver, "%s", ver);
+  start_app(ver); snprintf(l, sizeof l, "app v%s desde la memoria", ver); addlog(l);
+  return 1;
+}
+static void rtc_a_sistema(void) {   // al encender, si la hora del sistema es vieja, usar la del reloj del telefono
+  if (time(0) > 1700000000) return;
+  int fd = open("/dev/rtc0", O_RDONLY); if (fd < 0) return;
+  struct rtc_time r; if (ioctl(fd, RTC_RD_TIME, &r) == 0) {
+    struct tm tm = {0}; tm.tm_sec = r.tm_sec; tm.tm_min = r.tm_min; tm.tm_hour = r.tm_hour; tm.tm_mday = r.tm_mday; tm.tm_mon = r.tm_mon; tm.tm_year = r.tm_year;
+    time_t t = timegm(&tm); if (t > 1700000000) { struct timeval tv = {t, 0}; settimeofday(&tv, 0); addlog("hora tomada del reloj interno"); }
+  }
+  close(fd);
+}
+static void sistema_a_rtc(void) {   // despues de poner la hora por internet, guardarla en el reloj del telefono
+  int fd = open("/dev/rtc0", O_RDWR); if (fd < 0) return;
+  time_t t = time(0); struct tm tm; gmtime_r(&t, &tm);
+  struct rtc_time r = {0}; r.tm_sec = tm.tm_sec; r.tm_min = tm.tm_min; r.tm_hour = tm.tm_hour; r.tm_mday = tm.tm_mday; r.tm_mon = tm.tm_mon; r.tm_year = tm.tm_year;
+  ioctl(fd, RTC_SET_TIME, &r); close(fd);
+}
+
 // pantalla propia de la base (cuando no hay app corriendo)
 static void draw_base(const char *st, double t0) {
   gfx_clear(0, 0, 0);
@@ -114,6 +187,10 @@ int main(void) {
   if (!mount_ro("efs", "/efs", err, sizeof err)) addlog(err);
   mount("tmpfs", "/data", "tmpfs", 0, 0); mkdir("/data/misc", 0755); mkdir("/data/misc/wifi", 0755);
   populate_dev();
+  mknod_from("/sys/class/rtc/rtc0", "rtc0", 0);
+  rtc_a_sistema();
+  montar_persist();
+  arrancar_guardada();   // sin internet tambien hay tablero; si hay una version nueva, llega en la primera revision
 
   int stage = 0, calib_done = 0, wpa_tries = 0; double ts = t0, tupd = 0, tstat = 0; char st[96] = "Iniciando", tmp[4096];
   if (sys_ok) { start_download(); stage = 1; strcpy(st, "Cargando firmware WiFi"); }
@@ -166,8 +243,8 @@ int main(void) {
       else { snprintf(tmp, 64, "DHCP fallo (%d)", r); addlog(tmp); stage = 3; ts = t; }
     }
     if (stage == 5) {
-      if (net_sync_time() == 0) { addlog("hora sincronizada"); stage = 6; strcpy(st, "Buscando la app"); tupd = 0; }
-      else { addlog("no pude obtener la hora"); sleep(5); }
+      if (net_sync_time() == 0) { addlog("hora sincronizada"); sistema_a_rtc(); stage = 6; strcpy(st, "Buscando la app"); tupd = 0; }
+      else { static int fallos; if (++fallos <= 3 || fallos % 12 == 0) addlog("no pude obtener la hora"); sleep(5); }
     }
     // supervisar la app
     if (app_pid > 0) {
@@ -180,6 +257,7 @@ int main(void) {
         } else { sleep(3); char v[32]; snprintf(v, sizeof v, "%s", app_ver); if (v[0]) start_app(v); }
       }
     }
+    if (app_pid > 0 && t - app_start > 60) guardar_app();
     if (stage >= 6 && (tupd == 0 || t - tupd > 300)) { tupd = t; check_update(); addlog(upd_state); }
     if (stage >= 6 && wpa_exited) { addlog("wpa_supplicant se cerro"); stage = 3; ts = t; }
     if (stage >= 6 && wpa_fd >= 0 && t - tstat > 30) { // si se cae el WiFi, volver a pedir IP al reconectar
