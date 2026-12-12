@@ -50,6 +50,7 @@ volatile size_t net_recibido, net_total;   // progreso de la descarga en curso
 static mbedtls_x509_crt cacert; static int ca_loaded;
 static mbedtls_entropy_context entropy; static mbedtls_ctr_drbg_context drbg; static int rng_ok;
 
+static const char *extra_hdr;   // cabecera adicional opcional (ej. "Accept: ...")
 static int https_req(const char *method, const char *host, const char *path, const char *auth, const char *ctype, const unsigned char *data, size_t dlen,
                      unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
   *body = 0; *len = 0; err[0] = 0;
@@ -78,6 +79,7 @@ static int https_req(const char *method, const char *host, const char *path, con
   }
   char req[1024];
   int rl = snprintf(req, sizeof req, "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: tablero-os\r\nAccept-Encoding: identity\r\nConnection: close\r\n", method, path, host);
+  if (extra_hdr) rl += snprintf(req + rl, sizeof req - rl, "%s\r\n", extra_hdr);
   if (auth && auth[0]) rl += snprintf(req + rl, sizeof req - rl, "Authorization: Bearer %s\r\n", auth);
   if (data) rl += snprintf(req + rl, sizeof req - rl, "Content-Type: %s\r\nContent-Length: %zu\r\n", ctype ? ctype : "application/json", dlen);
   rl += snprintf(req + rl, sizeof req - rl, "\r\n");
@@ -117,4 +119,7 @@ int https_post(const char *host, const char *path, const char *ctype, const unsi
 }
 int https_get_auth(const char *host, const char *path, const char *auth, unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
   return https_req("GET", host, path, auth, 0, 0, 0, body, len, max, err, errlen);
+}
+int https_get_hdr(const char *host, const char *path, const char *hdr, unsigned char **body, size_t *len, size_t max, char *err, int errlen) {
+  extra_hdr = hdr; int r = https_req("GET", host, path, 0, 0, 0, 0, body, len, max, err, errlen); extra_hdr = 0; return r;
 }

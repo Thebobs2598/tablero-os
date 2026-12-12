@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "11"
+#define APP_VERSION "12"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -48,7 +48,14 @@ static char act_msg[96], act_nueva[32], act_ruta[64];
 static void actualizar_ahora(void) {
   unsigned char *b; size_t n; char err[96], ruta[160];
   act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub...");
-  snprintf(ruta, sizeof ruta, "/Thebobs2598/tablero-os/main/release/manifest.txt?t=%ld", (long)time(0));
+  // raw.githubusercontent guarda copias por ~5 min; para ver lo ultimo pido a la API el commit actual
+  // de main y leo los archivos de ESE commit (esas direcciones nunca quedan viejas)
+  char commit[48] = "main";
+  if (https_get_hdr("api.github.com", "/repos/Thebobs2598/tablero-os/commits/main", "Accept: application/vnd.github.sha", &b, &n, 4096, err, sizeof err) == 200 && n >= 40) {
+    snprintf(commit, sizeof commit, "%.40s", (char *)b);
+  }
+  free(b);
+  snprintf(ruta, sizeof ruta, "/Thebobs2598/tablero-os/%s/release/manifest.txt", commit);
   int code = https_get(REPO_HOST, ruta, &b, &n, 4096, err, sizeof err);
   if (code != 200) { act_fase = ACT_ERROR; if (code < 0) snprintf(act_msg, sizeof act_msg, "Error: %.70s", err); else snprintf(act_msg, sizeof act_msg, "GitHub respondió %d", code); free(b); return; }
   char ver[32] = "", sha[80] = "", archivo[64] = "tablero-app";
@@ -58,7 +65,7 @@ static void actualizar_ahora(void) {
   if (!strcmp(ver, APP_VERSION)) { act_fase = ACT_AL_DIA; snprintf(act_msg, sizeof act_msg, "Ya tienes la última versión (v%s)", ver); return; }
   snprintf(act_nueva, sizeof act_nueva, "%s", ver);
   act_fase = ACT_DESCARGANDO; snprintf(act_msg, sizeof act_msg, "Descargando la versión %s...", ver);
-  snprintf(ruta, sizeof ruta, "/Thebobs2598/tablero-os/main/release/%s?t=%ld", archivo, (long)time(0));
+  snprintf(ruta, sizeof ruta, "/Thebobs2598/tablero-os/%s/release/%s", commit, archivo);
   code = https_get(REPO_HOST, ruta, &b, &n, 8 << 20, err, sizeof err);
   if (code != 200) { act_fase = ACT_ERROR; if (code < 0) snprintf(act_msg, sizeof act_msg, "Descarga: %.70s", err); else snprintf(act_msg, sizeof act_msg, "Descarga: GitHub respondió %d", code); free(b); return; }
   act_fase = ACT_VERIFICANDO; snprintf(act_msg, sizeof act_msg, "Verificando la descarga...");

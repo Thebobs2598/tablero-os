@@ -152,17 +152,12 @@ static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   intervalo(&hw, SNDRV_PCM_HW_PARAM_SAMPLE_BITS, 16);
   intervalo(&hw, SNDRV_PCM_HW_PARAM_FRAME_BITS, 16 * ch);
   intervalo(&hw, SNDRV_PCM_HW_PARAM_RATE, rate);
-  // dejar que el kernel elija periodo y buffer (como hace Android); si no acepta, probar 1024 x 4
+  // primero la configuracion exacta del Android de Samsung (pcm_config_mm: 960 cuadros x 4, en multiplos de 160);
+  // si no la acepta, dejar que el kernel elija
   struct snd_pcm_hw_params copia = hw;
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, 960); intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIODS, 4);
   if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) {
     int e1 = errno; hw = copia;
-    if (ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &hw) < 0) { int e = errno; close(fd); return -(2000 + e); }
-    struct snd_interval *ps = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
-    struct snd_interval *pe = &hw.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
-    unsigned want = 1024; if (want < ps->min) want = ps->min; if (want > ps->max) want = ps->max;
-    unsigned np = 4; if (np < pe->min) np = pe->min; if (np > pe->max) np = pe->max;
-    intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, want); intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIODS, np);
-    hw.rmask = ~0u;
     if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { close(fd); return -(3000 + e1); }
   }
   unsigned want = hw.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
@@ -170,10 +165,10 @@ static int pcm_probar(const char *a, const char *b, int rate, int ch) {
   if (!want) want = 1024; if (!np) np = 4;
   snprintf(pcm_periodo, sizeof pcm_periodo, " %ux%u", want, np);
   struct snd_pcm_sw_params sw; memset(&sw, 0, sizeof sw);
-  sw.tstamp_mode = SNDRV_PCM_TSTAMP_NONE; sw.period_step = 1; sw.avail_min = want;
+  sw.tstamp_mode = SNDRV_PCM_TSTAMP_NONE; sw.period_step = 1; sw.avail_min = want / 2;
   sw.start_threshold = want; sw.stop_threshold = want * np; sw.boundary = want * np;
   while (sw.boundary * 2 <= 0x7fffffffu - want * np) sw.boundary *= 2;
-  sw.start_threshold = 1;   // arrancar apenas haya audio
+  sw.start_threshold = want / 2;   // como Android: arrancar con medio periodo
   sw_ok = ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw) == 0 ? 1 : -errno;
   if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { int e = errno; close(fd); return -(4000 + e); }
   pcm_fd = fd; tasa = rate; canales = ch;
