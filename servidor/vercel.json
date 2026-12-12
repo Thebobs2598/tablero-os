@@ -1,1 +1,4 @@
-{ "functions": { "api/*.js": { "maxDuration": 60 } } }
+{
+  "functions": { "api/tos.js": { "maxDuration": 60 } },
+  "rewrites": [{ "source": "/api/:ruta", "destination": "/api/tos?__r=:ruta" }]
+}

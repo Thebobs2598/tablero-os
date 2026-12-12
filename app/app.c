@@ -26,7 +26,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "32"
+#define APP_VERSION "33"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -768,7 +768,8 @@ static int chat_lineas(LineaChat *L, int max) {
       case 'A': snprintf(tx, sizeof tx, "%s", t); br = 217; bg = 119; bb = 87; break;
       case 'H': { const char *d = strchr(t, '|'); snprintf(tx, sizeof tx, "  » %.*s%s%s", d ? (int)(d - t) : (int)strlen(t), t, d && d[1] ? " · " : "", d ? d + 1 : ""); r = g = b = 140; break; }
       case 'R': { char ok[8] = "", c[16] = "", s[16] = ""; sscanf(t, "%7[^|]|%15[^|]|%15s", ok, c, s);
-        snprintf(tx, sizeof tx, "  %s · %s s · $%s", strcmp(ok, "ok") ? "Terminó con error" : "Listo", s, c); r = strcmp(ok, "ok") ? 239 : 102; g = strcmp(ok, "ok") ? 83 : 187; b = strcmp(ok, "ok") ? 80 : 106; break; }
+        int sg = atoi(s); char dur[24]; if (sg >= 60) snprintf(dur, sizeof dur, "%d min %d s", sg / 60, sg % 60); else snprintf(dur, sizeof dur, "%d s", sg);
+        snprintf(tx, sizeof tx, "  %s · tardó %s", strcmp(ok, "ok") ? "Terminó con error" : "Listo", dur); r = strcmp(ok, "ok") ? 239 : 102; g = strcmp(ok, "ok") ? 83 : 187; b = strcmp(ok, "ok") ? 80 : 106; break; }
       case 'S': snprintf(tx, sizeof tx, "  %s", t); r = g = b = 130; break;
       default: snprintf(tx, sizeof tx, "  %s", t); r = 239; g = 83; b = 80; break;
     }

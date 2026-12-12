@@ -23,7 +23,10 @@ El usuario escribe en español: responde y comenta el código en español.
 - `common/` — gráficos (`gfx.c`, framebuffer, fuente Latin-1: solo se pueden dibujar caracteres hasta U+00FF), red
   (`net.c`, HTTPS con mbedTLS).
 - `base/` — PID 1: dispositivos, WiFi, hora, descarga y supervisión de la app (OTA).
-- `servidor/` — funciones de Vercel sin dependencias (Upstash Redis por REST). Se despliega solo al hacer push a `main`.
+- `servidor/` — servidor en Vercel sin dependencias (Upstash Redis por REST). Se despliega solo al hacer push a `main`.
+  Es **una sola función** (`api/tos.js`) porque el plan Hobby permite como mucho 12: `vercel.json` reescribe
+  `/api/<ruta>` hacia ella y el código de cada ruta vive en `servidor/rutas/<ruta>.js` (registrarla en `api/tos.js`).
+  No crees archivos nuevos dentro de `servidor/api/`.
   Cuida el consumo: cada llamada del teléfono debe costar un solo comando de Redis (usa `EVAL` si necesitas varios).
 - `pc/` — puente entre el chat del TOS y Claude Code en la PC.
 - `release/` — lo que descarga el teléfono (`manifest.txt` + `tablero-app`). Solo se cambia con `tools/publicar.sh`.
@@ -45,4 +48,4 @@ git add -A && git commit -m "..." && git push      # el teléfono la instala en 
 - La app nueva que se cierra en menos de 60 s se descarta y el teléfono vuelve a la anterior.
 - Para ver una pantalla sin el teléfono: compila con `-DSIM` y gcc de la PC (escribe `/tmp/sim.ppm` en el primer
   dibujo). Las funciones de red se pueden simular con stubs.
-- El servidor: `node --check servidor/api/*.js` antes del push.
+- El servidor: `node --check servidor/api/*.js servidor/rutas/*.js` antes del push.
