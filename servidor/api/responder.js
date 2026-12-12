@@ -1,8 +1,8 @@
 // El TOS responde una solicitud pendiente. Clave: CLAVE_TELEFONO.
 // Cuerpo: {"id":"...","d":"allow"|"deny"}  o  {"id":"...","r":[[indices de la pregunta 1],[...]]}
-import { redis, autorizado, cuerpo, HASH } from './_comun.js';
+import { redis, autorizado, cuerpo, HASH, medido } from './_comun.js';
 
-export default async function handler(req, res) {
+async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).end();
   if (!autorizado(req, 'CLAVE_TELEFONO')) return res.status(401).end();
   const b = cuerpo(req);
@@ -12,3 +12,5 @@ export default async function handler(req, res) {
   await redis('SET', `resp:${id}`, JSON.stringify(r), 'EX', 120);
   res.status(200).send('ok');
 }
+
+export default medido('responder', handler);

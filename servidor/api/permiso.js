@@ -4,7 +4,7 @@
 // Espera la respuesta hasta ~50 s. Si nadie responde, devuelve vacio y Claude Code
 // muestra la pregunta normal en la PC (no se bloquea nada).
 import crypto from 'node:crypto';
-import { redis, autorizado, limpio, base, sinRutas, cuerpo, dormir, HASH } from './_comun.js';
+import { redis, autorizado, limpio, base, sinRutas, cuerpo, dormir, HASH, medido } from './_comun.js';
 import { herramienta } from './claude.js';
 
 const ESPERA_MS = 50000;
@@ -16,7 +16,7 @@ function detallePermiso(nombre, i) {
   return herramienta(nombre, i);
 }
 
-export default async function handler(req, res) {
+async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).end();
   if (!autorizado(req, 'CLAVE_PC')) return res.status(401).end();
   const ev = cuerpo(req);
@@ -60,3 +60,5 @@ export default async function handler(req, res) {
   const decision = resp.d === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: 'El usuario lo denegó desde el TOS (Tablero OS).' };
   return res.status(200).json({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } });
 }
+
+export default medido('permiso', handler);

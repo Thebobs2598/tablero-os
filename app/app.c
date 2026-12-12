@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "19"
+#define APP_VERSION "20"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -265,7 +265,7 @@ static void cifra(double v, const char *unidad, char *out, int n) {
 }
 #define NSERV 6
 static struct { char nom[44], uni[20]; double cant, lim, costo; double dia[14]; char dlab[14][6]; int nd; char proy[5][34]; double pc[5]; int np; } serv[NSERV];
-static int nserv, serv_sel; static char cons_desde[12], cons_hasta[12]; static int cons_edad;
+static int nserv, serv_sel; static char cons_desde[12], cons_hasta[12], cons_titulo[32] = "Por proyecto", cons_nota[100]; static int cons_edad;
 static void leer_consumo(void) {
   static char c[16384]; pthread_mutex_lock(&mxc); snprintf(c, sizeof c, "%s", consumo_txt); pthread_mutex_unlock(&mxc);
   nserv = 0; consumo_err[0] = 0;
@@ -273,6 +273,8 @@ static void leer_consumo(void) {
     char *f[7]; int k = 0; f[k++] = l; for (char *p = l; *p && k < 7; p++) if (*p == '|') { *p = 0; f[k++] = p + 1; }
     if (l[0] == 'R' && k >= 4) { snprintf(cons_desde, sizeof cons_desde, "%s", f[1]); snprintf(cons_hasta, sizeof cons_hasta, "%s", f[2]); cons_edad = atoi(f[3]); }
     else if (l[0] == 'E' && k >= 2) snprintf(consumo_err, sizeof consumo_err, "%.90s", f[1]);
+    else if (l[0] == 'L' && k >= 2) snprintf(cons_titulo, sizeof cons_titulo, "%s", f[1]);
+    else if (l[0] == 'N' && k >= 2) snprintf(cons_nota, sizeof cons_nota, "%s", f[1]);
     else if (l[0] == 'U' && k >= 6 && nserv < NSERV) {
       int i = nserv++; memset(&serv[i], 0, sizeof serv[i]);
       snprintf(serv[i].nom, sizeof serv[i].nom, "%s", f[1]); serv[i].cant = atof(f[2]); snprintf(serv[i].uni, sizeof serv[i].uni, "%s", f[3]);
@@ -299,7 +301,6 @@ static void dibujar_consumo(void) {
   else if (consumo_estado == 3) snprintf(t, sizeof t, "Error: %.40s", consumo_err);
   else snprintf(t, sizeof t, "Últimos 30 días · datos de hace %d min%s", cons_edad, consumo_estado == 1 ? " · actualizando" : "");
   text(20, 54, F_SML, 150, 150, 150, t);
-  if (consumo_err[0] && consumo_estado == 2) texto_envuelto(20, 84, F_SML, 44, 3, 239, 83, 80, consumo_err);
   // --- lista de servicios: barra = parte usada del limite gratis del plan Hobby
   for (int i = 0; i < nserv; i++) {
     Caja c = fila_serv(i); int sel = i == serv_sel;
@@ -314,9 +315,14 @@ static void dibujar_consumo(void) {
       rect(c.x + 10, c.y + 30, bw, 8, 40, 40, 48); rect(c.x + 10, c.y + 30, (int)(bw * (pct > 1 ? 1 : pct)), 8, r, g, b);
       snprintf(t, sizeof t, "%.0f%%", pct * 100); text(c.x + c.w - 10 - text_w(F_SML, t), c.y + 23, F_SML, r, g, b, t);
     } else if (serv[i].costo > 0) { snprintf(t, sizeof t, "$%.2f", serv[i].costo); text(c.x + 10, c.y + 24, F_SML, 255, 167, 38, t); }
-    else text(c.x + 10, c.y + 24, F_SML, 110, 110, 110, "límite: revisar en vercel.com");
+    else text(c.x + 10, c.y + 24, F_SML, 110, 110, 110, "informativo (sin límite propio)");
   }
-  if (!nserv) { gfx_flip(); return; }
+  {   // nota y avisos debajo de la lista (hay sitio para 6 servicios)
+    int ny = 84 + nserv * 50 + 4;
+    if (consumo_err[0] && consumo_estado == 2) { texto_envuelto(20, ny, F_SML, 44, 2, 239, 83, 80, consumo_err); ny += 46; }
+    if (cons_nota[0] && nserv <= 5) texto_envuelto(20, ny, F_SML, 44, 2, 130, 130, 130, cons_nota);
+  }
+  if (!nserv) return;
   // --- grafico por dia del servicio elegido
   int y0 = 84 + NSERV * 50 + 8, gh = 150; int i = serv_sel;
   snprintf(t, sizeof t, "Por día: %s", serv[i].nom); recortar(t, 32); text(20, y0, F_SML, 255, 200, 80, t);
@@ -337,7 +343,7 @@ static void dibujar_consumo(void) {
   rect(38, gy + gh, W - 58, 1, 70, 70, 80);
   // --- por proyecto
   int py = gy + gh + 30; double tot = 0; for (int p = 0; p < serv[i].np; p++) tot += serv[i].pc[p];
-  text(20, py, F_SML, 255, 200, 80, "Por proyecto"); py += 24;
+  text(20, py, F_SML, 255, 200, 80, cons_titulo); py += 24;
   for (int p = 0; p < serv[i].np && p < 3; p++) {
     double f = tot > 0 ? serv[i].pc[p] / tot : 0;
     snprintf(t, sizeof t, "%s", serv[i].proy[p]); recortar(t, 26); text(20, py, F_SML, 230, 230, 230, t);

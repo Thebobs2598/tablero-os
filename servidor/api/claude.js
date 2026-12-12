@@ -1,6 +1,6 @@
 // Recibe los eventos de los hooks de Claude Code (desde tu PC). Clave: CLAVE_PC.
 // Pensado para gastar poco: 1 comando de Redis por evento (2 solo al empezar/terminar un turno).
-import { redis, autorizado, limpio, base, sinRutas, cuerpo, HASH } from './_comun.js';
+import { redis, autorizado, limpio, base, sinRutas, cuerpo, HASH, medido } from './_comun.js';
 
 // quita el contexto que agrega el IDE (<ide_selection>..., <system-reminder>...) y deja solo lo que escribiste
 const sinEtiquetas = (s) => String(s || '').replace(/<([a-z_-]+)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ');
@@ -10,7 +10,7 @@ export function herramienta(nombre, i = {}) {
   return limpio(extra ? `${nombre}: ${extra}` : nombre, 70);
 }
 
-export default async function handler(req, res) {
+async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).end();
   if (!autorizado(req, 'CLAVE_PC')) return res.status(401).end();
   const ev = cuerpo(req);
@@ -41,3 +41,5 @@ export default async function handler(req, res) {
   await redis('HSET', HASH, ...campos);
   res.status(204).end();
 }
+
+export default medido('claude', handler);

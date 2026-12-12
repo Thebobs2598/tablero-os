@@ -5,7 +5,7 @@
 //   C|proyecto|estado|segundos|detalle|tarea                sesiones de Claude Code
 //   V|proyecto|estado|destino|segundos|mensaje|rama         despliegues de Vercel
 // Gasto: 1 comando de Redis por consulta; la lista de Vercel se guarda 30 s en memoria.
-import { redis, autorizado, limpio, dormir, HASH } from './_comun.js';
+import { redis, autorizado, limpio, dormir, HASH, medido } from './_comun.js';
 
 const SEIS_HORAS = 6 * 3600 * 1000;
 let vercelCache = { t: 0, lineas: [] };
@@ -28,7 +28,7 @@ async function vercel() {
   return lineas;
 }
 
-export default async function handler(req, res) {
+async function handler(req, res) {
   if (!autorizado(req, 'CLAVE_TELEFONO')) return res.status(401).send('no autorizado');
   // la app v17 pedia "esperar" y volvia a preguntar sin pausa: frenarla hasta que se actualice a v18
   if (new URL(req.url, 'http://x').searchParams.has('esperar')) await dormir(15000);
@@ -64,3 +64,5 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   res.send(lineas.join('\n') + '\n');
 }
+
+export default medido('estado', handler);
