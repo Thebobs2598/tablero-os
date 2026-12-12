@@ -91,7 +91,8 @@ static int ruta_samsung(void) {
   int ok = 0;
   // controles de inicio (fuera de <device>) y los del dispositivo "speaker", ruta "on"
   char *dev = strstr(x, "name=\"speaker\""); if (!dev) dev = strstr(x, "name=\"Speaker\"");
-  char *ini = x, *fin = dev ? dev : x + n;
+  // solo los controles globales (antes del primer <device>), no los de otros dispositivos ni sus rutas "off"
+  char *primer = strstr(x, "<device"); char *ini = x, *fin = primer ? primer : (dev ? dev : x + n);
   for (int pasada = 0; pasada < 2; pasada++) {
     if (pasada == 1) {
       if (!dev) break;
@@ -239,6 +240,7 @@ static int escribir_pcm(short *d, int n) {
   return 0;
 }
 
+static int escrito_ok, escrito_err;
 // pitido de ms milisegundos a hz
 int sonido_pitido(int hz, int ms) {
   if (pcm_fd < 0) return -1;
@@ -247,7 +249,8 @@ int sonido_pitido(int hz, int ms) {
   while (total > 0) {
     int n = total > 1024 ? 1024 : total;
     for (int i = 0; i < n; i++) { short s = (short)(sin(fase) * 22000); if (canales == 2) { buf[2 * i] = buf[2 * i + 1] = s; } else buf[i] = s; fase += 2 * M_PI * hz / tasa; if (fase > 2 * M_PI) fase -= 2 * M_PI; }
-    if (escribir_pcm(buf, n) < 0) return -1;
+    if (escribir_pcm(buf, n) < 0) { escrito_err++; return -1; }
+    escrito_ok += n;
     total -= n;
   }
   return 0;
@@ -257,3 +260,4 @@ void sonido_silencio(int ms) { // rellena con silencio para que la alarma suene 
   static short z[1024 * 2]; int total = tasa * ms / 1000;
   while (total > 0) { int n = total > 1024 ? 1024 : total; if (escribir_pcm(z, n) < 0) { usleep(ms * 1000); return; } total -= n; }
 }
+void sonido_estado(char *out, int n) { snprintf(out, n, "escritos %d cuadros, %d errores", escrito_ok, escrito_err); }

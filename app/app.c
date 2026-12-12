@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "8"
+#define APP_VERSION "9"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -276,7 +276,9 @@ int main(void) {
       text((W - text_w(F_BIG, l1)) / 2, 320, F_BIG, 255, 255, 255, l1);
       text((W - text_w(F_SML, alarma_txt)) / 2, 370, F_SML, 255, 230, 200, alarma_txt);
       if (!strcmp(alarma_proy, "Prueba de alarma")) {   // diagnostico del sonido, para ajustarlo si no suena
-        for (int k = 0, n = strlen(sonido_diag); k * 44 < n && k < 9; k++) { snprintf(l1, sizeof l1, "%.44s", sonido_diag + k * 44); text(20, 410 + k * 22, F_SML, 255, 220, 190, l1); }
+        int k = 0;
+        for (int n = strlen(sonido_diag); k * 44 < n && k < 9; k++) { snprintf(l1, sizeof l1, "%.44s", sonido_diag + k * 44); text(20, 410 + k * 22, F_SML, 255, 220, 190, l1); }
+        sonido_estado(l1, sizeof l1); text(20, 410 + k * 22, F_SML, 255, 255, 255, l1);
       }
       Caja b = {60, H - 200, W - 120, 90};
       rect(b.x, b.y, b.w, b.h, 255, 255, 255);
