@@ -19,13 +19,14 @@
 #include "temas.h"
 #include "memoria.h"
 #include "captura.h"
+#include "wifi.h"
 #include <fcntl.h>
 #include <sys/reboot.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "30"
+#define APP_VERSION "31"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -571,6 +572,121 @@ static void guardar_ajustes(int bi, int ai) {
   pthread_t th; pthread_create(&th, 0, hilo_guardar, c); pthread_detach(th);
 }
 
+// ------------------------------------------------------------ pantalla "WiFi" y teclado
+static WifiRed wred[WIFI_MAX]; static int nwred, wpag, wmenu = -1, wteclado; static char wsel[33], wclave[64]; static int wmodo, wver;
+static Caja b_wbuscar = {300, 12, 164, 44}, b_want = {20, 730, 100, 56}, b_wvolver = {130, 730, 220, 56}, b_wsig = {360, 730, 100, 56};
+static Caja b_wm1 = {40, 380, 400, 62}, b_wm2 = {40, 452, 400, 62}, b_wm3 = {40, 524, 400, 62};
+static Caja fila_wifi(int i) { Caja c = {14, 120 + i * 60, 452, 56}; return c; }
+static const char *nombre_red(int i) {   // en modo streamer los nombres de red no se muestran
+  static char t[WIFI_MAX][16]; if (!streamer) return wred[i].ssid; snprintf(t[i], 16, "Red %d", i + 1); return t[i];
+}
+typedef struct { int x, y, w, c; char l[12]; } Tecla;
+static int teclas(Tecla *k) {   // c: caracter, -1 mayus, -2 borrar, -3 simbolos, -5 conectar
+  static const char *f0 = "1234567890", *min[3] = {"qwertyuiop", "asdfghjkl_", "zxcvbnm"}, *sim[3] = {"!@#$%^&*()", "-_=+[]{};:", "'\",<>?/"};
+  int n = 0, y0 = 420, h = 62;
+  for (int r = 0; r < 4; r++) {
+    const char *s = r == 0 ? f0 : wmodo == 2 ? sim[r - 1] : min[r - 1]; int x = r == 3 ? 72 : 0;
+    if (r == 3) { k[n] = (Tecla){0, y0 + r * h, 72, -1, ""}; snprintf(k[n].l, 12, "%s", wmodo == 1 ? "MAYÚS" : "Mayús"); n++; }
+    for (int i = 0; s[i]; i++) { char ch = s[i]; if (wmodo == 1 && ch >= 'a' && ch <= 'z') ch -= 32; k[n] = (Tecla){x + i * 48, y0 + r * h, 48, ch, ""}; k[n].l[0] = ch; n++; }
+    if (r == 3) { k[n] = (Tecla){408, y0 + r * h, 72, -2, "Borrar"}; n++; }
+  }
+  int y = y0 + 4 * h;
+  k[n++] = (Tecla){0, y, 96, -3, ""}; snprintf(k[n - 1].l, 12, "%s", wmodo == 2 ? "abc" : "?123");
+  k[n++] = (Tecla){96, y, 192, ' ', "Espacio"}; k[n++] = (Tecla){288, y, 48, '.', "."}; k[n++] = (Tecla){336, y, 144, -5, "Conectar"};
+  return n;
+}
+static void dibujar_wifi(void) {
+  char t[128], s[40], ip[20], m[96]; int oc;
+  gfx_clear(0, 0, 0);
+  wifi_estado(s, sizeof s, ip, sizeof ip, m, sizeof m, &oc);
+  if (wteclado) {   // ---- escribir la contrasena
+    text(20, 16, F_BIG, 80, 200, 255, "Contraseña");
+    snprintf(t, sizeof t, "Red: %s", streamer ? "(oculta)" : wsel); recortar(t, 44); text(20, 60, F_SML, 200, 200, 200, t);
+    rect(14, 100, 452, 60, 22, 22, 26); frame(14, 100, 452, 60, 2, 66, 165, 245);
+    int n = strlen(wclave); char v[70];
+    if (wver && !streamer) snprintf(v, sizeof v, "%s", wclave); else { for (int i = 0; i < n && i < 63; i++) v[i] = '*'; v[n < 63 ? n : 63] = 0; }
+    const char *vis = n > 40 ? v + n - 40 : v; text(26, 114, F_BIG, 255, 255, 255, vis);
+    rect(26 + text_w(F_BIG, vis) + 2, 112, 3, 34, 66, 165, 245);
+    snprintf(t, sizeof t, "%d caracteres (mínimo 8)", n); text(20, 172, F_SML, n >= 8 ? 130 : 239, n >= 8 ? 130 : 83, n >= 8 ? 130 : 80, t);
+    if (!streamer) boton((Caja){300, 196, 164, 44}, wver ? "Ocultar" : "Ver", wver);
+    boton((Caja){20, 330, 160, 56}, "Cancelar", 0);
+    if (m[0]) { recortar(m, 44); text(20, 260, F_SML, 255, 200, 80, m); }
+    Tecla k[48]; int nk = teclas(k);
+    for (int i = 0; i < nk; i++) { Caja c = {k[i].x + 2, k[i].y + 2, k[i].w - 4, 58}; boton(c, k[i].l, (k[i].c == -1 && wmodo == 1) || (k[i].c == -3 && wmodo == 2)); }
+    return;
+  }
+  text(20, 16, F_BIG, 80, 200, 255, "WiFi");
+  boton(b_wbuscar, oc ? "Conectando..." : "Buscar redes", 0);
+  if (s[0]) snprintf(t, sizeof t, "Conectado a %s · IP %s", streamer ? "la red" : s, streamer ? "oculta" : ip[0] ? ip : "..."); else snprintf(t, sizeof t, "Sin conexión WiFi");
+  recortar(t, 44); text(20, 62, F_SML, s[0] ? 102 : 239, s[0] ? 187 : 83, s[0] ? 106 : 80, t);
+  if (m[0]) { if (streamer && strstr(m, " a ")) snprintf(m, sizeof m, "%s", oc ? "Conectando..." : "Listo"); recortar(m, 44); text(20, 88, F_SML, 255, 200, 80, m); }
+  nwred = wifi_lista(wred, WIFI_MAX);
+  int paginas = (nwred + 9) / 10; if (paginas < 1) paginas = 1; if (wpag >= paginas) wpag = paginas - 1;
+  if (!nwred) text(20, 140, F_SML, 150, 150, 150, "Toca \"Buscar redes\" para ver las que hay cerca");
+  for (int i = 0; i < 10; i++) {
+    int k = wpag * 10 + i; if (k >= nwred) break; if (i >= 10 || 120 + i * 60 + 56 > 720) break;
+    Caja c = fila_wifi(i); WifiRed *r = &wred[k];
+    rect(c.x, c.y, c.w, c.h - 4, r->conectada ? 24 : 16, r->conectada ? 36 : 16, r->conectada ? 28 : 20);
+    if (r->conectada) frame(c.x, c.y, c.w, c.h - 4, 2, 102, 187, 106);
+    snprintf(t, sizeof t, "%s", nombre_red(k)); recortar(t, 30); text(c.x + 10, c.y + 4, F_SML, r->cerca ? 240 : 140, r->cerca ? 240 : 140, r->cerca ? 240 : 140, t);
+    snprintf(t, sizeof t, "%s%s%s", r->conectada ? "Conectada" : r->principal ? "Principal" : r->guardada ? "Guardada" : r->segura ? "Con contraseña" : "Abierta",
+             r->cerca ? "" : " · no está cerca", r->segura && (r->conectada || r->guardada) ? " · con contraseña" : "");
+    text(c.x + 10, c.y + 28, F_SML, r->conectada ? 102 : 130, r->conectada ? 187 : 130, r->conectada ? 106 : 130, t);
+    if (r->cerca) {   // senal en 4 barras
+      int nb = r->senal >= -55 ? 4 : r->senal >= -67 ? 3 : r->senal >= -78 ? 2 : 1;
+      for (int b = 0; b < 4; b++) rect(c.x + c.w - 52 + b * 11, c.y + 38 - b * 8 - 8, 8, 8 + b * 8, b < nb ? 230 : 60, b < nb ? 230 : 60, b < nb ? 230 : 70);
+    }
+  }
+  boton(b_want, "<", 0); boton(b_wvolver, "Volver", 0); boton(b_wsig, ">", 0);
+  if (wmenu >= 0 && wmenu < nwred) {   // opciones de una red guardada
+    WifiRed *r = &wred[wmenu];
+    rect(20, 290, 440, 320, 30, 30, 38); frame(20, 290, 440, 320, 2, 66, 165, 245);
+    snprintf(t, sizeof t, "%s", nombre_red(wmenu)); recortar(t, 26); text((W - text_w(F_BIG, t)) / 2, 318, F_BIG, 255, 255, 255, t);
+    boton(b_wm1, r->conectada ? "Ya estás conectado" : "Conectar", 0);
+    boton(b_wm2, r->principal ? "La principal no se puede olvidar" : "Olvidar esta red", 0);
+    boton(b_wm3, "Cancelar", 0);
+  }
+}
+static void toque_wifi(int tx, int ty, int *salir_pantalla) {
+  if (wteclado) {
+    if (!streamer && dentro((Caja){300, 196, 164, 44}, tx, ty)) { wver = !wver; return; }
+    if (dentro((Caja){20, 330, 160, 56}, tx, ty)) { wteclado = 0; memset(wclave, 0, sizeof wclave); return; }
+    Tecla k[48]; int nk = teclas(k);
+    for (int i = 0; i < nk; i++) if (tx >= k[i].x && tx < k[i].x + k[i].w && ty >= k[i].y && ty < k[i].y + 62) {
+      int n = strlen(wclave), c = k[i].c;
+      if (c == -1) wmodo = wmodo == 1 ? 0 : 1;
+      else if (c == -3) wmodo = wmodo == 2 ? 0 : 2;
+      else if (c == -2) { if (n) wclave[n - 1] = 0; }
+      else if (c == -5) { if (n >= 8) { wifi_conectar(wsel, wclave); memset(wclave, 0, sizeof wclave); wteclado = 0; } }
+      else if (n < 63) { wclave[n] = c; wclave[n + 1] = 0; if (wmodo == 1) wmodo = 0; }
+      return;
+    }
+    return;
+  }
+  if (wmenu >= 0) {
+    if (wmenu < nwred) {
+      WifiRed *r = &wred[wmenu];
+      if (dentro(b_wm1, tx, ty) && !r->conectada) wifi_conectar(r->ssid, "");
+      else if (dentro(b_wm2, tx, ty) && !r->principal) wifi_olvidar(r->ssid);
+      else if (!dentro(b_wm3, tx, ty)) return;
+    }
+    wmenu = -1; return;
+  }
+  int paginas = (nwred + 9) / 10;
+  if (dentro(b_wvolver, tx, ty)) { *salir_pantalla = 1; return; }
+  if (dentro(b_wbuscar, tx, ty)) { wifi_buscar(); return; }
+  if (dentro(b_want, tx, ty)) { if (wpag > 0) wpag--; return; }
+  if (dentro(b_wsig, tx, ty)) { if (wpag + 1 < paginas) wpag++; return; }
+  for (int i = 0; i < 10; i++) { int k = wpag * 10 + i; if (k >= nwred || 120 + i * 60 + 56 > 720) break;
+    if (dentro(fila_wifi(i), tx, ty)) {
+      WifiRed *r = &wred[k];
+      if (r->guardada || r->conectada) wmenu = k;
+      else if (!r->segura) wifi_conectar(r->ssid, "");
+      else { snprintf(wsel, sizeof wsel, "%s", r->ssid); wteclado = 1; wmodo = 0; wver = 0; memset(wclave, 0, sizeof wclave); }
+      return;
+    } }
+}
+
 // ------------------------------------------------------------ pantalla "Radio"
 #define NRAD 60
 static char rad_nom[NRAD][44], rad_url[NRAD][404], rad_ciudad[NRAD][24]; static int rad_kbps[NRAD], nrad;
@@ -659,6 +775,7 @@ int main(void) {
   setenv("TZ", "UTC+5", 1); tzset();      // Ecuador continental, sin horario de verano
   if (gfx_open() < 0) return 1;
   touch_open(); botones_abrir();
+  { char ssid[64] = ""; leer_estado("ssid", ssid, sizeof ssid); memoria_iniciar(); wifi_iniciar(ssid); }
   if (memoria_iniciar() == 0) {
     char g[8192]; time_t cuando;
     if (memoria_leer("servidor.txt", g, 128, 0) > 0) sscanf(g, "%127s", servidor);
@@ -697,8 +814,8 @@ int main(void) {
   }
   Caja b_buscar = {20, 290, W - 40, 60}, b_probar = {20, H - 150, 104, 60}, b_consumo = {130, H - 150, 104, 60}, b_tema = {240, H - 150, 104, 60}, b_volver = {350, H - 150, 110, 60};
   Caja b_streamer = {300, 12, 164, 44};
-  int pantalla_tema = 0, confirmar = 0;   // confirmar: 1 apagar, 2 reiniciar
-  Caja b_reiniciar = {20, H - 80, 214, 60}, b_apagar = {246, H - 80, 214, 60}, b_si = {40, 430, 190, 70}, b_no = {250, 430, 190, 70};
+  int pantalla_tema = 0, confirmar = 0, pantalla_wifi = 0;   // confirmar: 1 apagar, 2 reiniciar
+  Caja b_wifi = {20, H - 80, 140, 60}, b_reiniciar = {170, H - 80, 140, 60}, b_apagar = {320, H - 80, 140, 60}, b_si = {40, 430, 190, 70}, b_no = {250, 430, 190, 70};
   int pantalla_consumo = 0;
   Caja b_modo = {20, 496, W - 40, 54}, b_vmenos = {20, 560, 90, 54}, b_vmas = {W - 110, 560, 90, 54};
   int pantalla_mas = 0;
@@ -727,7 +844,10 @@ int main(void) {
     if (tecla && !bloqueado && !alarma_on && tecla != KEY_POWER && tecla != KEY_VOLUMEUP && tecla != KEY_VOLUMEDOWN) {
       if (tecla == KEY_HOMEPAGE || tecla == KEY_HOME) { captura_config(servidor, getenv("TABLERO_CLAVE")); captura_foto(); }
       else if (tecla == 254 || tecla == KEY_MENU || tecla == KEY_APPSELECT || tecla == KEY_COMPOSE) { captura_config(servidor, getenv("TABLERO_CLAVE")); captura_video(); }
-      else if (tecla == KEY_BACK) { pantalla_mas = pantalla_consumo = pantalla_radio = pantalla_tema = 0; confirmar = 0; }
+      else if (tecla == KEY_BACK) {
+        if (pantalla_wifi && (wteclado || wmenu >= 0)) { wteclado = 0; wmenu = -1; memset(wclave, 0, sizeof wclave); }
+        else { pantalla_mas = pantalla_consumo = pantalla_radio = pantalla_tema = pantalla_wifi = 0; confirmar = 0; }
+      }
       else { snprintf(tecla_aviso, sizeof tecla_aviso, "Tecla %d sin uso", tecla); tecla_aviso_hasta = now + 2; }
       actividad = now; tecla = 0; ultimo_dibujo = 0;
     }
@@ -765,6 +885,9 @@ int main(void) {
       confirmar = 0; toque = 0;
     }
     if (!pantalla_mas) confirmar = 0;
+    if (toque && !bloqueado && pantalla_wifi) {
+      int fuera = 0; toque_wifi(tx, ty, &fuera); if (fuera) pantalla_wifi = 0; toque = 0;
+    }
     if (toque && !bloqueado && pantalla_tema) {
       if (dentro(b_tvolver, tx, ty)) pantalla_tema = 0;
       for (int i = 0; i < NTEMAS; i++) if (dentro(caja_tema(i), tx, ty) && i != tema_sel) { tema_sel = i; tema_aplicar(tema_sel, fondo_sel); guardar_en = now + 3; }
@@ -796,6 +919,7 @@ int main(void) {
     if (toque && !bloqueado && pantalla_mas) {
       if (dentro(b_buscar, tx, ty) && act_fase != ACT_REVISANDO && act_fase != ACT_DESCARGANDO && act_fase != ACT_VERIFICANDO) { act_fase = ACT_REVISANDO; snprintf(act_msg, sizeof act_msg, "Revisando GitHub..."); pthread_t t; pthread_create(&t, 0, hilo_actualizar, 0); pthread_detach(t); }
       else if (dentro(b_streamer, tx, ty)) { streamer = !streamer; guardar_en = now + 3; }
+      else if (dentro(b_wifi, tx, ty)) { pantalla_wifi = 1; wmenu = -1; wteclado = 0; wifi_buscar(); }
       else if (dentro(b_reiniciar, tx, ty)) confirmar = 2;
       else if (dentro(b_apagar, tx, ty)) confirmar = 1;
       else if (dentro(b_probar, tx, ty)) { snprintf(alarma_proy, sizeof alarma_proy, "Prueba de alarma"); snprintf(alarma_txt, sizeof alarma_txt, "Toca la pantalla para silenciar"); alarma_fuerte = 1; alarma_on = 1; alarma_desde = now; }
@@ -942,6 +1066,7 @@ int main(void) {
 
 
     if (guardar_en && now >= guardar_en) { guardar_en = 0; guardar_ajustes(bi, ai); }
+    if (pantalla_wifi) { dibujar_wifi(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue; }
     if (pantalla_tema) { dibujar_tema(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue; }
     if (pantalla_radio) {   // ---- radio por internet
       dibujar_radio(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue;
@@ -955,6 +1080,8 @@ int main(void) {
     if (pantalla_mas) {   // ---- pantalla de sistema y actualizaciones
       char v[96], w[64], ip[32], updb[96], base[32]; int carg, bat = bateria(&carg);
       leer_estado("wifi", w, sizeof w); leer_estado("ip", ip, sizeof ip); leer_estado("actualizacion", updb, sizeof updb); leer_estado("base", base, sizeof base);
+      { char ws[40], wi[20], wm[96]; int wo; wifi_estado(ws, sizeof ws, wi, sizeof wi, wm, sizeof wm, &wo);
+        if (ws[0]) { snprintf(w, sizeof w, "%s", ws); if (wi[0]) snprintf(ip, sizeof ip, "%s", wi); } }
       if (streamer) { snprintf(w, sizeof w, "%s", w[0] ? "conectado" : "sin conexión"); snprintf(ip, sizeof ip, "oculta"); if (strchr(updb, '/') || strchr(updb, '.')) snprintf(updb, sizeof updb, "(oculto)"); }
       text(20, 20, F_BIG, 80, 200, 255, "Sistema");
       boton(b_streamer, streamer ? "Streamer: SÍ" : "Streamer: NO", streamer);
@@ -991,7 +1118,7 @@ int main(void) {
         for (int i = 0; i < 10; i++) rect(W / 2 - 100 + i * 20, 592, 16, 10, i < volumen ? 66 : 40, i < volumen ? 165 : 40, i < volumen ? 245 : 48);
       }
       boton(b_probar, "Probar", 0); boton(b_consumo, "Consumo", 0); boton(b_tema, "Tema", 0); boton(b_volver, "Volver", 0);
-      boton(b_reiniciar, "Reiniciar", 0); boton(b_apagar, "Apagar", 0);
+      boton(b_wifi, "WiFi", 0); boton(b_reiniciar, "Reiniciar", 0); boton(b_apagar, "Apagar", 0);
       if (confirmar) {   // ventana de confirmacion
         rect(20, 300, W - 40, 230, 30, 30, 38); frame(20, 300, W - 40, 230, 2, 239, 83, 80);
         const char *q = confirmar == 1 ? "¿Apagar el TOS?" : "¿Reiniciar el TOS?";
