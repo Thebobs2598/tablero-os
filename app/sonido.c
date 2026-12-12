@@ -17,7 +17,7 @@
 #include <poll.h>
 #include <sound/asound.h>
 
-char sonido_diag[420] = "sin probar";
+char sonido_diag[700] = "sin probar";
 
 static int abrir(const char *a, const char *b, int fl) { int fd = open(a, fl); if (fd < 0) fd = open(b, fl); return fd; }
 
@@ -199,16 +199,18 @@ static int kmsg_fd = -1;
 static void kmsg_marcar(void) { kmsg_fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK); if (kmsg_fd >= 0) lseek(kmsg_fd, 0, SEEK_END); }
 static void kmsg_resumen(char *out, int n) {
   out[0] = 0; if (kmsg_fd < 0) return;
-  char rec[1024], ultimo[160] = "";
+  char rec[1024], ultimo[160] = "", penultimo[160] = "";
   int k;
   while ((k = read(kmsg_fd, rec, sizeof rec - 1)) > 0) {
     rec[k] = 0; char *m = strchr(rec, ';'); m = m ? m + 1 : rec;
     char *z = strchr(m, '\n'); if (z) *z = 0;
     if (strcasestr(m, "vbc") || strcasestr(m, "pcm") || strcasestr(m, "asoc") || strcasestr(m, "codec") || strcasestr(m, "audio") || strcasestr(m, "dai") || strcasestr(m, "dma"))
-      snprintf(ultimo, sizeof ultimo, "%s", m);
+      { snprintf(penultimo, sizeof penultimo, "%s", ultimo); snprintf(ultimo, sizeof ultimo, "%s", m); }
   }
   close(kmsg_fd); kmsg_fd = -1;
-  if (ultimo[0]) snprintf(out, n, " | kernel: %s", ultimo);
+  if (penultimo[0]) snprintf(out, n, " | kernel: %.120s / %.120s", penultimo, ultimo);
+  else if (ultimo[0]) snprintf(out, n, " | kernel: %.150s", ultimo);
+  else snprintf(out, n, " | kernel: (sin mensajes)");
 }
 
 static int preparado = -1;
@@ -222,6 +224,7 @@ int sonido_preparar(void) {
   snprintf(sonido_diag, sizeof sonido_diag, "tarjetas %s| usa %d: %d controles, xml %d, lista %d | pcm %s%s",
            tarjetas, tarjeta, ctl_n, rs, rc, p == 0 ? "ok " : p == -1 ? "no existe" : "fallo ", p == 0 ? pcm_nombre : pcm_intentos);
   if (p != 0) strncat(sonido_diag, kern, sizeof sonido_diag - strlen(sonido_diag) - 1);
+  else kmsg_marcar();   // seguir escuchando al kernel mientras suena el primer pitido
   preparado = p == 0 ? 0 : -1;
   return preparado;
 }
@@ -266,4 +269,9 @@ void sonido_estado(char *out, int n) {
   int st = -1; struct snd_pcm_status ps; memset(&ps, 0, sizeof ps);
   if (pcm_fd >= 0 && ioctl(pcm_fd, SNDRV_PCM_IOCTL_STATUS, &ps) == 0) st = ps.state;
   snprintf(out, n, "escritos %d, err %d, sw %d, start %d, estado %d", escrito_ok, escrito_err, sw_ok, arranques, st);
+}
+// se llama despues del primer pitido: agrega lo que dijo el kernel al diagnostico
+void sonido_kernel(void) {
+  static int hecho; if (hecho || kmsg_fd < 0) return; hecho = 1;
+  char k[320]; kmsg_resumen(k, sizeof k); strncat(sonido_diag, k, sizeof sonido_diag - strlen(sonido_diag) - 1);
 }

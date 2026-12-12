@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "12"
+#define APP_VERSION "13"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -135,7 +135,7 @@ static void *hilo_alarma(void *arg) {
     if (hay_sonido < 0) hay_sonido = sonido_preparar() == 0;
     for (int i = 0; i < 3 && alarma_on; i++) {   // bip-bip-bip con vibracion
       vibrar(350);
-      if (hay_sonido) { sonido_pitido(1760, 180); sonido_silencio(120); } else usleep(300000);
+      if (hay_sonido) { sonido_pitido(1760, 180); sonido_silencio(120); sonido_kernel(); } else usleep(300000);
     }
     if (!alarma_fuerte) alarma_on = 0;          // aviso suave: una sola rafaga
     for (int i = 0; i < 9 && alarma_on; i++) usleep(100000);
@@ -284,13 +284,12 @@ int main(void) {
       text((W - text_w(F_SML, alarma_txt)) / 2, 370, F_SML, 255, 230, 200, alarma_txt);
       if (!strcmp(alarma_proy, "Prueba de alarma")) {   // diagnostico del sonido, para ajustarlo si no suena
         int k = 0;
-        for (int n = strlen(sonido_diag); k * 44 < n && k < 9; k++) { snprintf(l1, sizeof l1, "%.44s", sonido_diag + k * 44); text(20, 410 + k * 22, F_SML, 255, 220, 190, l1); }
-        sonido_estado(l1, sizeof l1); text(20, 410 + k * 22, F_SML, 255, 255, 255, l1);
+        for (int n = strlen(sonido_diag); k * 44 < n && k < 15; k++) { snprintf(l1, sizeof l1, "%.44s", sonido_diag + k * 44); text(20, 400 + k * 20, F_SML, 255, 220, 190, l1); }
+        sonido_estado(l1, sizeof l1); text(20, 400 + k * 20, F_SML, 255, 255, 255, l1);
       }
-      Caja b = {60, H - 200, W - 120, 90};
+      Caja b = {60, H - 110, W - 120, 70};
       rect(b.x, b.y, b.w, b.h, 255, 255, 255);
-      text(b.x + (b.w - text_w(F_BIG, "Silenciar")) / 2, b.y + 29, F_BIG, 120, 50, 0, "Silenciar");
-      text((W - text_w(F_SML, "o presiona cualquier botón")) / 2, H - 90, F_SML, 255, 220, 190, "o presiona cualquier botón");
+      text(b.x + (b.w - text_w(F_BIG, "Silenciar")) / 2, b.y + 19, F_BIG, 120, 50, 0, "Silenciar");
       gfx_flip(); esperar_entrada(100, touch_fd()); continue;
     }
 
