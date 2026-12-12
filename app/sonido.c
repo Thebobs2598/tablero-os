@@ -239,7 +239,7 @@ static int escribir_pcm(short *d, int n) {
       continue; }
     if (errno == EAGAIN) { if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_START) == 0) arranques++;   // si no arranco solo, arrancarlo
       struct pollfd p = {pcm_fd, POLLOUT, 0}; if (poll(&p, 1, 100) == 0 && ++intentos > 10) return -1; continue; }
-    if (errno == EPIPE) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE); continue; }   // se vacio el buffer: reanudar
+    if (errno == EPIPE || errno == EBADFD) { if (++intentos > 20) return -1; ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE); continue; }   // vacio o detenido: reanudar
     return -1;
   }
   return 0;
@@ -290,3 +290,7 @@ int sonido_volumen(int nivel) {
   }
   return ok;
 }
+// detiene el audio limpiamente (el driver queda listo para la siguiente vez)
+void sonido_parar(void) { if (pcm_fd >= 0) ioctl(pcm_fd, SNDRV_PCM_IOCTL_DROP); }
+// cerrar del todo antes de salir o de reemplazar la app (si se cierra sonando, el chip puede quedar trabado)
+void sonido_cerrar(void) { if (pcm_fd >= 0) { ioctl(pcm_fd, SNDRV_PCM_IOCTL_DROP); close(pcm_fd); pcm_fd = -1; } }

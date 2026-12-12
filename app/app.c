@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "15"
+#define APP_VERSION "16"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -135,11 +135,13 @@ static void *hilo_alarma(void *arg) {
     if (vista_previa && !solo_vibrar) {   // al cambiar el volumen: un bip corto de muestra
       vista_previa = 0;
       if (hay_sonido < 0) hay_sonido = sonido_preparar() == 0;
-      if (hay_sonido) { if (vol_puesto != volumen) { sonido_volumen(volumen); vol_puesto = volumen; } sonido_pitido(1760, 150); sonido_silencio(100); }
+      if (hay_sonido) { if (vol_puesto != volumen) { sonido_volumen(volumen); vol_puesto = volumen; } sonido_pitido(1760, 150); sonido_silencio(100); sonido_parar(); }
       continue;
     }
     vista_previa = 0;
-    if (!alarma_on) { usleep(100000); continue; }
+    static int sonando;
+    if (!alarma_on) { if (sonando) { sonido_parar(); sonando = 0; } usleep(100000); continue; }
+    sonando = 1;
     if (!solo_vibrar && hay_sonido < 0) hay_sonido = sonido_preparar() == 0;
     if (hay_sonido > 0 && vol_puesto != volumen) { sonido_volumen(volumen); vol_puesto = volumen; }
     for (int i = 0; i < 3 && alarma_on; i++) {   // bip-bip-bip con vibracion
@@ -147,7 +149,8 @@ static void *hilo_alarma(void *arg) {
       if (hay_sonido > 0 && !solo_vibrar) { sonido_pitido(1760, 180); sonido_silencio(120); sonido_kernel(); } else usleep(300000);
     }
     if (!alarma_fuerte) alarma_on = 0;          // aviso suave: una sola rafaga
-    for (int i = 0; i < 9 && alarma_on; i++) usleep(100000);
+    // pausa entre rafagas: si hay sonido se rellena con silencio para que el audio no se corte y se trabe
+    for (int i = 0; i < 9 && alarma_on; i++) { if (hay_sonido > 0 && !solo_vibrar) sonido_silencio(100); else usleep(100000); }
   }
   return 0;
 }
@@ -267,6 +270,7 @@ int main(void) {
     if (act_fase == ACT_INSTALAR) {
       gfx_clear(0, 0, 0); text(20, H / 2 - 20, F_BIG, 255, 255, 255, "Instalando..."); gfx_flip();
       alarma_on = 0; usleep(300000); ahorro(0);
+      sonido_cerrar();
       extern char **environ; char *argv[] = {act_ruta, 0};
       execve(act_ruta, argv, environ);
       act_fase = ACT_ERROR; snprintf(act_msg, sizeof act_msg, "No pude iniciar la versión nueva");
@@ -418,6 +422,6 @@ int main(void) {
     gfx_flip();
     esperar_entrada(100, touch_fd());
   }
-  alarma_on = 0; ahorro(0); pantalla(1);
+  alarma_on = 0; usleep(300000); sonido_cerrar(); ahorro(0); pantalla(1);
   return 0;
 }

@@ -6,3 +6,5 @@ void sonido_silencio(int ms);
 void sonido_estado(char *out, int n);
 void sonido_kernel(void);
 int sonido_volumen(int nivel);   // 1..10
+void sonido_parar(void);
+void sonido_cerrar(void);
