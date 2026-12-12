@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 #include <unistd.h>
 #include <linux/input.h>
@@ -18,7 +19,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "20"
+#define APP_VERSION "21"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -292,67 +293,98 @@ static void color_uso(double pct, int *r, int *g, int *b) {
   if (pct >= 0.8) { *r = 239; *g = 83; *b = 80; } else if (pct >= 0.5) { *r = 253; *g = 216; *b = 53; } else { *r = 102; *g = 187; *b = 106; }
 }
 static Caja b_cons_act = {20, 730, 214, 56}, b_cons_volver = {246, 730, 214, 56};
-static Caja fila_serv(int i) { Caja c = {14, 84 + i * 50, 452, 48}; return c; }
+// ---- graficos circulares (fondo negro: el borde suave se logra escalando el color)
+// arco de anillo: desde las 12 en sentido horario, de la fraccion f0 a f1 (0..1)
+static void arco(int cx, int cy, int ro, int grosor, double f0, double f1, int r, int g, int b) {
+  double ri = ro - grosor;
+  for (int y = -ro - 1; y <= ro + 1; y++) for (int x = -ro - 1; x <= ro + 1; x++) {
+    double d = sqrt((double)x * x + (double)y * y);
+    double cob = fmin(ro + 0.5 - d, d - ri + 0.5); if (cob <= 0) continue; if (cob > 1) cob = 1;
+    double ang = atan2((double)x, (double)-y) / (2 * M_PI); if (ang < 0) ang += 1;
+    if (ang < f0 || ang >= f1) continue;
+    px(cx + x, cy + y, (int)(r * cob), (int)(g * cob), (int)(b * cob));
+  }
+}
+static const int PALETA[6][3] = {{66, 165, 245}, {255, 167, 38}, {171, 71, 188}, {38, 198, 218}, {239, 83, 80}, {156, 204, 101}};
+// posicion de cada servicio: los que tienen limite van como anillo arriba (hasta 3), el resto como fila compacta
+static int n_anillos(void) { int n = 0; for (int i = 0; i < nserv; i++) if (serv[i].lim > 0 && n < 3) n++; return n; }
+static Caja fila_serv(int i) {
+  int na = n_anillos(), k = 0, fila = 0;
+  for (int j = 0; j < i; j++) { if (serv[j].lim > 0 && k < na) k++; else fila++; }
+  if (serv[i].lim > 0 && k < na) { int w = W / (na ? na : 1); Caja c = {k * w, 80, w, 214}; return c; }
+  Caja c = {14, (na ? 300 : 84) + fila * 44, 452, 42}; return c;
+}
 static void dibujar_consumo(void) {
   char t[128], v[64];
   gfx_clear(0, 0, 0);
   text(20, 16, F_BIG, 80, 200, 255, "Consumo de Vercel");
   if (consumo_estado == 1 && !nserv) snprintf(t, sizeof t, "Cargando...");
   else if (consumo_estado == 3) snprintf(t, sizeof t, "Error: %.40s", consumo_err);
-  else snprintf(t, sizeof t, "Últimos 30 días · datos de hace %d min%s", cons_edad, consumo_estado == 1 ? " · actualizando" : "");
+  else snprintf(t, sizeof t, "%s30 días · hace %d min%s", cons_nota[0] ? "Servidor TOS · " : "", cons_edad, consumo_estado == 1 ? " · actualizando" : "");
   text(20, 54, F_SML, 150, 150, 150, t);
-  // --- lista de servicios: barra = parte usada del limite gratis del plan Hobby
+  int na = n_anillos(), ultimo_y = 84;
   for (int i = 0; i < nserv; i++) {
-    Caja c = fila_serv(i); int sel = i == serv_sel;
-    rect(c.x, c.y, c.w, c.h - 4, sel ? 30 : 16, sel ? 34 : 16, sel ? 48 : 20);
-    if (sel) frame(c.x, c.y, c.w, c.h - 4, 2, 66, 165, 245);
-    snprintf(t, sizeof t, "%s", serv[i].nom); recortar(t, 24); text(c.x + 10, c.y + 4, F_SML, 240, 240, 240, t);
-    cifra(serv[i].cant, serv[i].uni, v, sizeof v); text(c.x + c.w - 10 - text_w(F_SML, v), c.y + 4, F_SML, 200, 200, 200, v);
-    int bw = c.w - 20, r, g, b;
-    if (serv[i].lim > 0) {
+    Caja c = fila_serv(i); int sel = i == serv_sel, r, g, b;
+    if (serv[i].lim > 0 && c.h > 100) {   // ---- anillo de progreso
       double pct = serv[i].cant / serv[i].lim; color_uso(pct, &r, &g, &b);
-      bw -= 56;   // espacio para el porcentaje
-      rect(c.x + 10, c.y + 30, bw, 8, 40, 40, 48); rect(c.x + 10, c.y + 30, (int)(bw * (pct > 1 ? 1 : pct)), 8, r, g, b);
-      snprintf(t, sizeof t, "%.0f%%", pct * 100); text(c.x + c.w - 10 - text_w(F_SML, t), c.y + 23, F_SML, r, g, b, t);
-    } else if (serv[i].costo > 0) { snprintf(t, sizeof t, "$%.2f", serv[i].costo); text(c.x + 10, c.y + 24, F_SML, 255, 167, 38, t); }
-    else text(c.x + 10, c.y + 24, F_SML, 110, 110, 110, "informativo (sin límite propio)");
+      int ro = na >= 3 ? 58 : 66, cx = c.x + c.w / 2, cy = c.y + 12 + ro;
+      if (sel) arco(cx, cy, ro + 6, 3, 0, 1, 66, 165, 245);
+      arco(cx, cy, ro, 14, 0, 1, 40, 40, 48);
+      arco(cx, cy, ro, 14, 0, pct > 1 ? 1 : pct, r, g, b);
+      snprintf(t, sizeof t, pct < 0.1 && pct > 0 ? "%.1f%%" : "%.0f%%", pct * 100);
+      text(cx - text_w(F_BIG, t) / 2, cy - 16, F_BIG, r, g, b, t);
+      snprintf(t, sizeof t, "%s", serv[i].nom); recortar(t, na >= 3 ? 15 : 22);
+      text(cx - text_w(F_SML, t) / 2, cy + ro + 10, F_SML, sel ? 255 : 230, sel ? 255 : 230, sel ? 255 : 230, t);
+      cifra(serv[i].cant, serv[i].uni, v, sizeof v); recortar(v, na >= 3 ? 15 : 22);
+      text(cx - text_w(F_SML, v) / 2, cy + ro + 32, F_SML, 150, 150, 150, v);
+      if (c.y + c.h > ultimo_y) ultimo_y = c.y + c.h;
+    } else {                               // ---- fila compacta
+      rect(c.x, c.y, c.w, c.h - 4, sel ? 30 : 16, sel ? 34 : 16, sel ? 48 : 20);
+      if (sel) frame(c.x, c.y, c.w, c.h - 4, 2, 66, 165, 245);
+      snprintf(t, sizeof t, "%s", serv[i].nom); recortar(t, 24); text(c.x + 10, c.y + 9, F_SML, 240, 240, 240, t);
+      cifra(serv[i].cant, serv[i].uni, v, sizeof v);
+      if (serv[i].costo > 0) snprintf(v + strlen(v), sizeof v - strlen(v), " $%.2f", serv[i].costo);
+      text(c.x + c.w - 10 - text_w(F_SML, v), c.y + 9, F_SML, 200, 200, 200, v);
+      if (c.y + c.h > ultimo_y) ultimo_y = c.y + c.h;
+    }
   }
-  {   // nota y avisos debajo de la lista (hay sitio para 6 servicios)
-    int ny = 84 + nserv * 50 + 4;
-    if (consumo_err[0] && consumo_estado == 2) { texto_envuelto(20, ny, F_SML, 44, 2, 239, 83, 80, consumo_err); ny += 46; }
-    if (cons_nota[0] && nserv <= 5) texto_envuelto(20, ny, F_SML, 44, 2, 130, 130, 130, cons_nota);
-  }
+  if (consumo_err[0] && consumo_estado == 2) { texto_envuelto(20, ultimo_y + 4, F_SML, 44, 2, 239, 83, 80, consumo_err); ultimo_y += 48; }
   if (!nserv) return;
-  // --- grafico por dia del servicio elegido
-  int y0 = 84 + NSERV * 50 + 8, gh = 150; int i = serv_sel;
+  // ---- grafico por dia del servicio elegido
+  int i = serv_sel, y0 = ultimo_y + 8, gh = 120; if (y0 < 396) { gh += 396 - y0 > 40 ? 40 : 396 - y0; }
   snprintf(t, sizeof t, "Por día: %s", serv[i].nom); recortar(t, 32); text(20, y0, F_SML, 255, 200, 80, t);
   double mx = 0; for (int d = 0; d < serv[i].nd; d++) if (serv[i].dia[d] > mx) mx = serv[i].dia[d];
-  int gy = y0 + 28, bw = (W - 60) / 14;
-  if (serv[i].lim > 0) {   // linea del "ritmo seguro": el limite mensual repartido en 30 dias
+  int gy = y0 + 26, bw = (W - 60) / 14;
+  if (serv[i].lim > 0) {   // "ritmo maximo": el limite mensual repartido en 30 dias
     double ritmo = serv[i].lim / 30; if (ritmo > mx) mx = ritmo;
     int ly = gy + gh - (int)(gh * ritmo / (mx ? mx : 1));
     for (int x = 40; x < W - 20; x += 8) rect(x, ly, 4, 1, 239, 83, 80);
     text(W - 20 - text_w(F_SML, "ritmo máximo"), ly + 4, F_SML, 239, 83, 80, "ritmo máximo");
   }
   for (int d = 0; d < serv[i].nd; d++) {
-    int h = mx > 0 ? (int)(gh * serv[i].dia[d] / mx) : 0;
-    rect(40 + d * bw, gy + gh - h, bw - 4, h, d == serv[i].nd - 1 ? 102 : 66, d == serv[i].nd - 1 ? 187 : 165, d == serv[i].nd - 1 ? 106 : 245);
-    if (d % 4 == 1 || d == serv[i].nd - 1) text(40 + d * bw - 8, gy + gh + 4, F_SML, 110, 110, 110, serv[i].dlab[d]);
+    int h = mx > 0 ? (int)(gh * serv[i].dia[d] / mx) : 0, hoy = d == serv[i].nd - 1;
+    rect(40 + d * bw, gy + gh - h, bw - 4, h, hoy ? 102 : 66, hoy ? 187 : 165, hoy ? 106 : 245);
+    if (d % 4 == 1 || hoy) text(40 + d * bw - 8, gy + gh + 4, F_SML, 110, 110, 110, serv[i].dlab[d]);
   }
   cifra(mx, serv[i].uni, v, sizeof v); text(W - 20 - text_w(F_SML, v), y0, F_SML, 110, 110, 110, v);
   rect(38, gy + gh, W - 58, 1, 70, 70, 80);
-  // --- por proyecto
+  // ---- desglose como dona + leyenda
   int py = gy + gh + 30; double tot = 0; for (int p = 0; p < serv[i].np; p++) tot += serv[i].pc[p];
-  text(20, py, F_SML, 255, 200, 80, cons_titulo); py += 24;
-  for (int p = 0; p < serv[i].np && p < 3; p++) {
-    double f = tot > 0 ? serv[i].pc[p] / tot : 0;
-    snprintf(t, sizeof t, "%s", serv[i].proy[p]); recortar(t, 26); text(20, py, F_SML, 230, 230, 230, t);
-    snprintf(t, sizeof t, "%.0f%%", f * 100); text(W - 20 - text_w(F_SML, t), py, F_SML, 230, 230, 230, t);
-    rect(250, py + 6, 150, 8, 40, 40, 48); rect(250, py + 6, (int)(150 * f), 8, 66, 165, 245);
-    py += 24;
+  if (serv[i].np == 0 || tot <= 0 || py + 120 > 726) return;
+  text(20, py, F_SML, 255, 200, 80, cons_titulo);
+  int ro = 48, cx = 20 + ro + 6, cy = py + 28 + ro > 726 - ro ? 726 - ro : py + 28 + ro; double f0 = 0;
+  for (int p = 0; p < serv[i].np; p++) {
+    double f1 = f0 + serv[i].pc[p] / tot; if (p == serv[i].np - 1) f1 = 1;
+    arco(cx, cy, ro, 20, f0, f1, PALETA[p % 6][0], PALETA[p % 6][1], PALETA[p % 6][2]); f0 = f1;
+  }
+  snprintf(t, sizeof t, "%d", serv[i].np); 
+  int ly = cy - serv[i].np * 12;
+  for (int p = 0; p < serv[i].np; p++, ly += 24) {
+    rect(150, ly + 5, 12, 12, PALETA[p % 6][0], PALETA[p % 6][1], PALETA[p % 6][2]);
+    snprintf(t, sizeof t, "%s", serv[i].proy[p]); recortar(t, 20); text(172, ly, F_SML, 230, 230, 230, t);
+    snprintf(t, sizeof t, "%.0f%%", serv[i].pc[p] / tot * 100); text(W - 20 - text_w(F_SML, t), ly, F_SML, 230, 230, 230, t);
   }
 }
-
 // recuerda el ultimo estado de cada proyecto para detectar cuando pasa a "Te espera"
 #define NMEM 16
 static struct { char clave[80]; char estado[16]; } mem[NMEM]; static int nmem, primera_carga = 1;
