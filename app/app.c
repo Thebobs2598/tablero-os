@@ -27,7 +27,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "34"
+#define APP_VERSION "35"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -985,15 +985,64 @@ static void dibujar_radio(void) {
   boton(b_rant, "<", 0); boton(b_rvolver, "Volver", 0); boton(b_rsig, ">", 0);
 }
 
+// ------------------------------------------------------------ Vercel: una fila por proyecto (inicio y lista completa)
+// f: V|proyecto|estado|destino|segundos|mensaje|rama. Ocupa 54 px de alto.
+static void fila_vercel(char **f, int x, int y, int ancho, int edad) {
+  char l1[128], l2[64], h[32];
+  const char *et = f[2]; int r = 130, g = 130, b = 130;
+  if (!strcmp(f[2], "READY")) { et = "Listo"; r = 102; g = 187; b = 106; }
+  else if (!strcmp(f[2], "BUILDING") || !strcmp(f[2], "INITIALIZING") || !strcmp(f[2], "QUEUED")) { et = "Construyendo"; r = 253; g = 216; b = 53; }
+  else if (!strcmp(f[2], "ERROR")) { et = "Error"; r = 239; g = 83; b = 80; }
+  else if (!strcmp(f[2], "CANCELED")) et = "Cancelado";
+  for (int j = -6; j <= 6; j++) for (int i = -6; i <= 6; i++) if (i * i + j * j <= 36) px(x + 10 + i, y + 12 + j, r, g, b);
+  snprintf(l2, sizeof l2, "%s%s", strcmp(f[3], "prod") ? "" : "prod · ", et);
+  int xr = x + ancho - 4 - text_w(F_SML, l2); text(xr, y + 2, F_SML, r, g, b, l2);
+  snprintf(l1, sizeof l1, "%s", f[1]); recortar(l1, 28);
+  while (l1[0] && x + 26 + text_w(F_SML, l1) > xr - 10) { int n = strlen(l1); if (n < 3) break; l1[n - 2] = 0; strcat(l1, "~"); }
+  text(x + 26, y + 2, F_SML, 255, 255, 255, l1);
+  hace(atoi(f[4]) + edad, h, sizeof h);
+  snprintf(l1, sizeof l1, "%s · %s", h, f[5][0] ? f[5] : f[6]); recortar(l1, 42);
+  text(x + 26, y + 24, F_SML, 130, 130, 130, l1);
+}
+
+#define VER_POR_PAG 11
+static int ver_pag;
+static Caja b_vant = {20, 730, 100, 56}, b_vvolver = {130, 730, 220, 56}, b_vsig = {360, 730, 100, 56};
+static int contar_vercel(const char *d) {
+  int n = 0; for (const char *p = d; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : 0) if (p[0] == 'V' && p[1] == '|') n++;
+  return n;
+}
+static void dibujar_vercel(const char *d, int edad) {
+  static char copia[8192]; char t[64];
+  gfx_clear(0, 0, 0);
+  text(20, 16, F_BIG, 80, 200, 255, "Vercel");
+  int n = contar_vercel(d), paginas = (n + VER_POR_PAG - 1) / VER_POR_PAG; if (paginas < 1) paginas = 1;
+  if (ver_pag >= paginas) ver_pag = paginas - 1;
+  snprintf(t, sizeof t, "%d proyecto%s · %d/%d", n, n == 1 ? "" : "s", ver_pag + 1, paginas);
+  text(W - 20 - text_w(F_SML, t), 24, F_SML, 150, 150, 150, t);
+  text(20, 54, F_SML, 120, 120, 120, "Último despliegue de cada proyecto");
+  int k = 0, y = 84; snprintf(copia, sizeof copia, "%s", d);
+  for (char *l = strtok(copia, "\n"); l; l = strtok(0, "\n")) {
+    if (l[0] != 'V') continue;
+    char *f[7]; if (campos(l, f, 7) < 7) continue;
+    if (k++ / VER_POR_PAG != ver_pag) continue;
+    rect(14, y - 4, W - 28, 52, 14, 14, 18);
+    fila_vercel(f, 20, y + 2, W - 40, edad); y += 58;
+  }
+  if (!n) text(20, 100, F_SML, 110, 110, 110, "Sin despliegues");
+  boton(b_vant, "<", 0); boton(b_vvolver, "Volver", 0); boton(b_vsig, ">", 0);
+}
+
 // recuerda el ultimo estado de cada proyecto para detectar cuando pasa a "Te espera"
-#define NMEM 16
-static struct { char clave[80]; char estado[16]; } mem[NMEM]; static int nmem, primera_carga = 1;
+// (48: ahora llegan hasta 16 proyectos de Vercel ademas de las sesiones de Claude; al llenarse se reemplaza en rueda)
+#define NMEM 48
+static struct { char clave[80]; char estado[16]; } mem[NMEM]; static int nmem, mem_rueda, primera_carga = 1;
 static const char *antes(const char *clave, const char *nuevo) {
   static char prev[16];
   for (int i = 0; i < nmem; i++) if (!strcmp(mem[i].clave, clave)) {
     snprintf(prev, sizeof prev, "%s", mem[i].estado); snprintf(mem[i].estado, sizeof mem[i].estado, "%s", nuevo); return prev;
   }
-  int i = nmem < NMEM ? nmem++ : 0;
+  int i = nmem < NMEM ? nmem++ : (mem_rueda++ % NMEM);
   snprintf(mem[i].clave, sizeof mem[i].clave, "%s", clave); snprintf(mem[i].estado, sizeof mem[i].estado, "%s", nuevo);
   return 0;
 }
@@ -1014,6 +1063,8 @@ int main(void) {
   }
 #ifdef SIM
   snprintf(datos, sizeof datos, "C|tmercator|trabajando|12|Edit: page.tsx|arregla el panel administrativo de pedidos\nC|replicador-ninjatrader|espera|95|Claude needs your permission to use Bash|sube la version 2.1\nV|tmercator|READY|prod|420|arregla panel admin|main\nV|tablero-os-servidor|BUILDING|preview|30|servidor de estado|main\n");
+  if (getenv("SIM_VERCEL") || getenv("SIM_VARIOS"))   // muchos proyectos: el inicio muestra los que caben y "y N mas"
+    for (int i = 0; i < 12; i++) { char l[96]; snprintf(l, sizeof l, "V|proyecto-%d|%s|%s|%d|cambio numero %d|main\n", i + 1, i % 5 == 2 ? "ERROR" : "READY", i % 3 ? "prod" : "preview", 3600 * (i + 1), i + 1); strcat(datos, l); }
   datos_t = time(0); aviso[0] = 0;
 #else
   pthread_t th; pthread_create(&th, 0, hilo_red, 0);
@@ -1050,7 +1101,9 @@ int main(void) {
   int pantalla_consumo = 0;
   Caja b_modo = {20, 496, W - 40, 54}, b_vmenos = {20, 560, 90, 54}, b_vmas = {W - 110, 560, 90, 54};
   int pantalla_mas = 0;
+  int pantalla_vercel = 0, vercel_y0 = 0;   // vercel_y0: donde empieza la seccion de Vercel en el inicio (para tocarla)
 #ifdef SIM
+  if (getenv("SIM_VERCEL")) pantalla_vercel = 1;
   if (getenv("SIM_MAS")) { pantalla_mas = 1; act_fase = ACT_DESCARGANDO; net_total = 830000; net_recibido = 412000; snprintf(act_msg, sizeof act_msg, "Descargando la versión 7..."); }
 #endif
 
@@ -1078,7 +1131,7 @@ int main(void) {
       else if (tecla == KEY_BACK) {
         if (pantalla_wifi && (wteclado || wmenu >= 0)) { wteclado = 0; wmenu = -1; memset(wclave, 0, sizeof wclave); }
         else if (pantalla_chat && (chat_teclado || chat_elegir)) { chat_teclado = 0; chat_elegir = 0; }
-        else { pantalla_mas = pantalla_consumo = pantalla_radio = pantalla_tema = pantalla_wifi = pantalla_chat = 0; confirmar = 0; chat_activo = 0; }
+        else { pantalla_mas = pantalla_consumo = pantalla_radio = pantalla_tema = pantalla_wifi = pantalla_chat = pantalla_vercel = 0; confirmar = 0; chat_activo = 0; }
       }
       else { snprintf(tecla_aviso, sizeof tecla_aviso, "Tecla %d sin uso", tecla); tecla_aviso_hasta = now + 2; }
       actividad = now; tecla = 0; ultimo_dibujo = 0;
@@ -1141,6 +1194,12 @@ int main(void) {
       else for (int i = 0; i < 8; i++) { int k = rad_pag * 8 + i; if (k < nrad && dentro(fila_radio(i), tx, ty)) { radio_volumen(volumen); radio_tocar(rad_nom[k], rad_url[k]); } }
       toque = 0;
     }
+    if (toque && !bloqueado && pantalla_vercel) {
+      if (dentro(b_vvolver, tx, ty)) pantalla_vercel = 0;
+      else if (dentro(b_vant, tx, ty)) { if (ver_pag > 0) ver_pag--; }
+      else if (dentro(b_vsig, tx, ty)) ver_pag++;   // dibujar_vercel lo limita a la ultima pagina
+      toque = 0;
+    }
     if (toque && !bloqueado && pantalla_consumo) {
       if (dentro(b_cons_volver, tx, ty)) pantalla_consumo = 0;
       else if (dentro(b_cons_act, tx, ty)) pedir_consumo(1);
@@ -1172,6 +1231,7 @@ int main(void) {
       else if (dentro(b_auto, tx, ty)) { ai = (ai + 1) % 5; guardar_en = now + 3; }
       else if (dentro(b_mas, tx, ty)) pantalla_mas = 1;
       else if (dentro(b_radio, tx, ty)) { pantalla_radio = 1; if (!nrad) pedir_radios(); }
+      else if (vercel_y0 && ty >= vercel_y0 - 6 && ty < H - 130) { pantalla_vercel = 1; ver_pag = 0; }   // seccion de Vercel: lista completa
       else if (ty >= 130 && ty < 130 + 26 + 3 * 100) {   // seccion de Claude: abrir el chat
         int i = (ty - 156) / 100; pantalla_chat = 1;
         chat_abrir(ty >= 156 && i < 3 && !streamer && tarjeta_proy[i][0] ? tarjeta_proy[i] : 0);
@@ -1311,6 +1371,7 @@ int main(void) {
     if (pantalla_radio) {   // ---- radio por internet
       dibujar_radio(); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue;
     }
+    if (pantalla_vercel) { dibujar_vercel(d, edad); flip(); esperar_entrada(250, touch_fd()); ultimo_dibujo = 0; continue; }
     if (pantalla_consumo) {   // ---- consumo de Vercel con graficos
       if (consumo_estado == 2 || consumo_estado == 1) leer_consumo();
       dibujar_consumo();
@@ -1405,26 +1466,24 @@ int main(void) {
 
     // ---- Vercel
     y += 6;
-    text(20 + ox, y, F_SML, 200, 200, 200, "VERCEL"); y += 26;
-    int nv = 0; memcpy(copia, d, sizeof copia);
-    for (char *l = strtok(copia, "\n"); l && nv < 4 && y < H - 150; l = strtok(0, "\n")) {
+    vercel_y0 = y;
+    int ntot = contar_vercel(d);
+    text(20 + ox, y, F_SML, 200, 200, 200, "VERCEL");
+    if (ntot) { snprintf(l1, sizeof l1, "%d proyecto%s  >", ntot, ntot == 1 ? "" : "s"); text(W - 24 + ox - text_w(F_SML, l1), y, F_SML, 120, 120, 120, l1); }
+    y += 26;
+    // caben las filas que deje libre la seccion de Claude; el resto se ve tocando aqui (lista completa)
+    int nv = 0, libre = H - 120 - y, cabe = libre / 54;
+    if (ntot > cabe) cabe = (libre - 22) / 54;   // deja 22 px para "y N mas"
+    if (cabe < 1) cabe = 1;
+    memcpy(copia, d, sizeof copia);
+    for (char *l = strtok(copia, "\n"); l && nv < cabe; l = strtok(0, "\n")) {
       if (l[0] != 'V') continue;
       char *f[7]; if (campos(l, f, 7) < 7) continue;
       nv++;
-      const char *et = f[2]; int r = 130, g = 130, b = 130;
-      if (!strcmp(f[2], "READY")) { et = "Listo"; r = 102; g = 187; b = 106; }
-      else if (!strcmp(f[2], "BUILDING") || !strcmp(f[2], "INITIALIZING") || !strcmp(f[2], "QUEUED")) { et = "Construyendo"; r = 253; g = 216; b = 53; }
-      else if (!strcmp(f[2], "ERROR")) { et = "Error"; r = 239; g = 83; b = 80; }
-      else if (!strcmp(f[2], "CANCELED")) et = "Cancelado";
-      for (int j = -6; j <= 6; j++) for (int i = -6; i <= 6; i++) if (i * i + j * j <= 36) px(30 + ox + i, y + 12 + j, r, g, b);
-      snprintf(l1, sizeof l1, "%s", f[1]); recortar(l1, 28);
-      text(46 + ox, y + 2, F_SML, 255, 255, 255, l1);
-      hace(atoi(f[4]) + edad, h, sizeof h);
-      snprintf(l2, sizeof l2, "%s%s", strcmp(f[3], "prod") ? "" : "prod · ", et); int xr = W - 24 + ox; text(xr - text_w(F_SML, l2), y + 2, F_SML, r, g, b, l2);
-      snprintf(l1, sizeof l1, "%s · %s", h, f[5][0] ? f[5] : f[6]); recortar(l1, 42);
-      text(46 + ox, y + 24, F_SML, 130, 130, 130, l1);
+      fila_vercel(f, 20 + ox, y, W - 40, edad);
       y += 54;
     }
+    if (ntot > nv) { snprintf(l1, sizeof l1, "y %d más · toca para ver todos", ntot - nv); text(46 + ox, y, F_SML, 100, 160, 220, l1); y += 22; }
     memcpy(copia, d, sizeof copia);
     for (char *l = strtok(copia, "\n"); l; l = strtok(0, "\n")) if (l[0] == 'E') { snprintf(l1, sizeof l1, "%s", l + 2); recortar(l1, 44); text(20 + ox, y, F_SML, 239, 83, 80, l1); y += 22; }
 

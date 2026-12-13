@@ -3,27 +3,36 @@
 //   P|id|tipo|proyecto|herramienta|detalle|segundos         solicitud pendiente de Claude
 //   Q|id|n|pregunta|encabezado|multi|opcion1~opcion2~...    preguntas de esa solicitud
 //   C|proyecto|estado|segundos|detalle|tarea                sesiones de Claude Code
-//   V|proyecto|estado|destino|segundos|mensaje|rama         despliegues de Vercel
+//   V|proyecto|estado|destino|segundos|mensaje|rama         ultimo despliegue de cada proyecto de Vercel
 // Gasto: 1 comando de Redis por consulta; la lista de Vercel se guarda 30 s en memoria.
 import { redis, autorizado, limpio, dormir, HASH, medido } from './_comun.js';
 
 const SEIS_HORAS = 6 * 3600 * 1000;
 let vercelCache = { t: 0, lineas: [] };
+const MAX_PROYECTOS = 16;   // el TOS lee como mucho 8 KB por consulta
 
+// Una sola llamada a Vercel: los ultimos 100 despliegues de la cuenta, y de ahi el mas reciente de cada proyecto
+// (antes eran los 6 ultimos y el propio tablero, que despliega en cada push, tapaba a los demas).
 async function vercel() {
   if (Date.now() - vercelCache.t < 30000) return vercelCache.lineas;
   const token = process.env.VERCEL_TOKEN;
-  if (!token) return ['E|Falta VERCEL_TOKEN'];
-  const q = new URLSearchParams({ limit: '6' });
+  if (!token) return [{ creado: 0, l: 'E|Falta VERCEL_TOKEN' }];
+  const q = new URLSearchParams({ limit: '100' });
   if (process.env.VERCEL_TEAM_ID) q.set('teamId', process.env.VERCEL_TEAM_ID);
   const r = await fetch(`https://api.vercel.com/v6/deployments?${q}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!r.ok) return [`E|Vercel respondio ${r.status}`];
+  if (!r.ok) return [{ creado: 0, l: `E|Vercel respondio ${r.status}` }];
   const j = await r.json();
-  const lineas = (j.deployments || []).map((d) => {
+  const vistos = new Set(), lineas = [];
+  const deps = (j.deployments || []).sort((a, b) => (b.created || b.createdAt || 0) - (a.created || a.createdAt || 0));
+  for (const d of deps) {
+    const clave = d.projectId || d.name;
+    if (vistos.has(clave)) continue;
+    vistos.add(clave);
     const m = d.meta || {};
-    return { creado: d.created || d.createdAt || Date.now(), l: ['V', limpio(d.name, 40), limpio(d.state || d.readyState, 20), d.target === 'production' ? 'prod' : 'preview',
-      '%S%', limpio(m.githubCommitMessage || m.gitlabCommitMessage || m.bitbucketCommitMessage, 80), limpio(m.githubCommitRef || '', 30)].join('|') };
-  });
+    lineas.push({ creado: d.created || d.createdAt || Date.now(), l: ['V', limpio(d.name, 40), limpio(d.state || d.readyState, 20), d.target === 'production' ? 'prod' : 'preview',
+      '%S%', limpio(m.githubCommitMessage || m.gitlabCommitMessage || m.bitbucketCommitMessage, 60), limpio(m.githubCommitRef || m.gitlabCommitRef || m.bitbucketCommitRef || '', 30)].join('|') });
+    if (lineas.length >= MAX_PROYECTOS) break;
+  }
   vercelCache = { t: Date.now(), lineas };
   return lineas;
 }
