@@ -20,13 +20,14 @@
 #include "memoria.h"
 #include "captura.h"
 #include "wifi.h"
+#include "voz.h"
 #include <fcntl.h>
 #include <sys/reboot.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "33"
+#define APP_VERSION "34"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -703,7 +704,7 @@ static void toque_wifi(int tx, int ty, int *salir_pantalla) {
 static struct { int id; char tipo; char txt[1520]; } chat_it[NCHAT]; static int nchat_it;
 static char chat_proy[44], chat_proys[16][44], chat_buf[1200]; static int chat_nproys, chat_proy_ocup[16];
 static volatile int chat_activo, chat_desde, chat_ocupado, chat_puente = -1, chat_espera;
-static int chat_scroll, chat_elegir, chat_teclado, chat_nueva;
+static int chat_scroll, chat_elegir, chat_teclado, chat_nueva, voz_error_visible;
 static pthread_mutex_t mxch = PTHREAD_MUTEX_INITIALIZER;
 static void chat_agregar(int id, char tipo, const char *t) {
   if (nchat_it == NCHAT) { memmove(chat_it, chat_it + 1, sizeof chat_it[0] * (NCHAT - 1)); nchat_it--; }
@@ -754,7 +755,39 @@ static void chat_enviar(const char *tipo, const char *texto) {
   pthread_t t; pthread_create(&t, 0, hilo_chat_enviar, c); pthread_detach(t);
 }
 static Caja b_cproy = {300, 12, 164, 44}, b_crap[4] = {{10, 604, 110, 48}, {128, 604, 110, 48}, {246, 604, 110, 48}, {364, 604, 106, 48}};
-static Caja b_csube = {10, 730, 70, 56}, b_cbaja = {86, 730, 70, 56}, b_cescribir = {162, 730, 170, 56}, b_cvolver = {338, 730, 132, 56};
+static Caja b_csube = {10, 730, 64, 56}, b_cbaja = {80, 730, 64, 56}, b_chablar = {150, 730, 110, 56}, b_cescribir = {266, 730, 110, 56}, b_cvolver = {382, 730, 88, 56};
+static Caja b_vlisto = {40, 452, 190, 64}, b_vcancelar = {250, 452, 190, 64}, b_khablar = {170, 352, 150, 52};
+static void dictar(void) { voz_config(servidor, getenv("TABLERO_CLAVE")); voz_empezar(); }
+// ventana del dictado (grabando / transcribiendo / error) encima del chat
+static void dibujar_voz(void) {
+  int seg, niv, e = voz_estado(&seg, &niv); char t[200];
+  if (e == 3) {   // listo: el texto va al teclado para revisarlo y enviarlo
+    char x[1100]; voz_tomar_texto(x, sizeof x); int n = strlen(chat_buf);
+    snprintf(chat_buf + n, sizeof chat_buf - n, "%s%s", n && chat_buf[n - 1] != ' ' ? " " : "", x);
+    chat_teclado = 1; wmodo = 0; return;
+  }
+  static char ultimo_error[300];
+  if (e == 4) { voz_tomar_texto(ultimo_error, sizeof ultimo_error); voz_error_visible = 1; e = 0; }   // el error queda en pantalla hasta "Cerrar"
+  if (e == 0 && !voz_error_visible) return;
+  int err = e == 0;
+  rect(20, 250, 440, 290, 26, 26, 34); frame(20, 250, 440, 290, 2, err ? 239 : 66, err ? 83 : 165, err ? 80 : 245);
+  if (e == 1) {
+    text(40, 270, F_BIG, 255, 255, 255, "Escuchando...");
+    snprintf(t, sizeof t, "%d:%02d / 1:00", seg / 60, seg % 60); text(W - 40 - text_w(F_SML, t), 280, F_SML, 180, 180, 180, t);
+    text(40, 312, F_SML, 180, 180, 180, "Habla cerca del teléfono.");
+    text(40, 334, F_SML, 180, 180, 180, "Toca Listo al terminar.");
+    rect(40, 372, 400, 28, 40, 40, 48); rect(40, 372, 400 * niv / 100, 28, niv > 85 ? 239 : 102, niv > 85 ? 83 : 187, niv > 85 ? 80 : 106);
+    { int cx = W - 40 - text_w(F_SML, t) - 18; if (seg % 2 == 0) for (int dy = -7; dy <= 7; dy++) for (int dx = -7; dx <= 7; dx++) if (dx * dx + dy * dy <= 49) px(cx + dx, 290 + dy, 239, 83, 80); }
+    boton(b_vlisto, "Listo", 0); boton(b_vcancelar, "Cancelar", 0);
+  } else if (e == 2) {
+    text(40, 270, F_BIG, 255, 255, 255, "Transcribiendo...");
+    text(40, 330, F_SML, 180, 180, 180, "Convirtiendo tu voz en texto");
+  } else {
+    text(40, 270, F_BIG, 239, 83, 80, "No se pudo");
+    texto_envuelto(40, 320, F_SML, 40, 5, 220, 220, 220, ultimo_error);
+    boton(b_vcancelar, "Cerrar", 0);
+  }
+}
 static const char *RAPIDO[4] = {"Sí, hazlo", "Continúa", "Detener", "Nueva"};
 // lineas ya envueltas para dibujar
 typedef struct { char t[64]; int r, g, b, br, bg, bb; } LineaChat;
@@ -803,10 +836,11 @@ static void dibujar_chat(void) {
     int desde = nl > 10 ? nl - 10 : 0, yy = 94;
     for (int i = desde; i < nl; i++) { int fin = i + 1 < nl ? ini[i + 1] : len; snprintf(t, sizeof t, "%.*s", fin - ini[i], chat_buf + ini[i]); text(24, yy, F_SML, 240, 240, 240, t);
       if (i == nl - 1) rect(24 + text_w(F_SML, t) + 1, yy, 2, 20, 66, 165, 245); yy += 24; }
-    boton((Caja){14, 352, 150, 52}, "Cancelar", 0);
+    boton((Caja){14, 352, 150, 52}, "Cancelar", 0); boton(b_khablar, "Hablar", 0);
     snprintf(t, sizeof t, "%d / 1000", len); text(W - 20 - text_w(F_SML, t), 368, F_SML, 130, 130, 130, t);
     Tecla k[48]; int nk = teclas(k);
     for (int i = 0; i < nk; i++) { Caja c = {k[i].x + 2, k[i].y + 2, k[i].w - 4, 58}; boton(c, k[i].l, (k[i].c == -1 && wmodo == 1) || (k[i].c == -3 && wmodo == 2)); }
+    dibujar_voz();
     return;
   }
   snprintf(t, sizeof t, "%s", !chat_proy[0] ? "Chat" : streamer ? "Proyecto" : chat_proy); recortar(t, 16); text(20, 16, F_BIG, 80, 200, 255, t);
@@ -826,7 +860,7 @@ static void dibujar_chat(void) {
   }
   if (chat_scroll) { snprintf(t, sizeof t, "(%d líneas más abajo)", chat_scroll); text(W - 20 - text_w(F_SML, t), 578, F_SML, 255, 200, 80, t); }
   for (int i = 0; i < 4; i++) boton(b_crap[i], RAPIDO[i], 0);
-  boton(b_csube, "Subir", 0); boton(b_cbaja, "Bajar", 0); boton(b_cescribir, "Escribir", 0); boton(b_cvolver, "Volver", 0);
+  boton(b_csube, "Subir", 0); boton(b_cbaja, "Bajar", 0); boton(b_chablar, "Hablar", 0); boton(b_cescribir, "Escribir", 0); boton(b_cvolver, "Volver", 0);
   if (chat_elegir) {   // ---- elegir proyecto
     rect(20, 80, 440, 520, 26, 26, 34); frame(20, 80, 440, 520, 2, 66, 165, 245);
     text(40, 96, F_BIG, 255, 255, 255, "Proyectos de la PC");
@@ -838,11 +872,17 @@ static void dibujar_chat(void) {
     }
     pthread_mutex_unlock(&mxch);
   }
+  dibujar_voz();
 }
 static void toque_chat(int tx, int ty, int *salir) {
   kb_chat = 1;
+  { int seg, niv, e = voz_estado(&seg, &niv);
+    if (e == 1) { if (dentro(b_vlisto, tx, ty)) voz_terminar(); else if (dentro(b_vcancelar, tx, ty)) voz_cancelar(); return; }
+    if (e == 2) return;
+    if (voz_error_visible) { if (dentro(b_vcancelar, tx, ty)) voz_error_visible = 0; return; } }
   if (chat_teclado) {
     if (dentro((Caja){14, 352, 150, 52}, tx, ty)) { chat_teclado = 0; return; }
+    if (dentro(b_khablar, tx, ty)) { dictar(); return; }
     Tecla k[48]; int nk = teclas(k);
     for (int i = 0; i < nk; i++) if (tx >= k[i].x && tx < k[i].x + k[i].w && ty >= k[i].y && ty < k[i].y + 62) {
       int n = strlen(chat_buf), c = k[i].c;
@@ -871,6 +911,7 @@ static void toque_chat(int tx, int ty, int *salir) {
   if (dentro(b_cbaja, tx, ty)) { chat_scroll = chat_scroll > 15 ? chat_scroll - 15 : 0; return; }
   if (!chat_proy[0]) { chat_elegir = 1; return; }
   if (dentro(b_cescribir, tx, ty)) { chat_teclado = 1; chat_nueva = 0; wmodo = 0; return; }
+  if (dentro(b_chablar, tx, ty)) { chat_nueva = 0; chat_buf[0] = 0; dictar(); return; }
   if (dentro(b_crap[0], tx, ty)) chat_enviar("mensaje", "Sí, adelante.");
   else if (dentro(b_crap[1], tx, ty)) chat_enviar("mensaje", "Continúa.");
   else if (dentro(b_crap[2], tx, ty)) chat_enviar("detener", "-");
@@ -1180,7 +1221,7 @@ int main(void) {
     }
     censurar(d, sizeof d);   // modo streamer: de aqui en adelante solo se dibujan datos censurados
     if (alarma_on && alarma_fuerte && now - alarma_desde > 180) alarma_on = 0;   // como maximo 3 minutos
-    radio_callar = alarma_on;
+    { int s_, n_; radio_callar = alarma_on || voz_estado(&s_, &n_) == 1; }
 
     if (act_fase == ACT_INSTALAR) {
       gfx_clear(0, 0, 0); text(20, H / 2 - 20, F_BIG, 255, 255, 255, "Instalando..."); flip();

@@ -316,3 +316,80 @@ int sonido_musica(const short *d, int n) {
   }
   return -1;
 }
+
+// ---------------------------------------------------------------- microfono (captura)
+// Ruta "builtin-mic" de tiny_hw.xml (microfono principal -> ADC) y el PCM de captura de la misma tarjeta.
+static int cap_fd = -1, cap_tasa = 16000, cap_can = 1; static double cap_pos; static short cap_ant;
+static void ruta_mic(int on) {
+  FILE *f = fopen("/system/etc/tiny_hw.xml", "r"); int ok = 0;
+  if (f) {
+    static char x[65536]; int n = fread(x, 1, sizeof x - 1, f); fclose(f); x[n > 0 ? n : 0] = 0;
+    char *dev = strstr(x, "<device name=\"builtin-mic\"");
+    if (dev) { char *p = strstr(dev, on ? "name=\"on\"" : "name=\"off\""), *fin = p ? strstr(p, "</path>") : 0; if (p && fin) ok = aplicar_bloque(p, fin, "ctl"); }
+  }
+  if (!ok) {   // mismos valores que trae el archivo de Samsung
+    ctl_set("ADCL Mixer MainMICADCL Switch", on ? "1" : "0"); ctl_set("ADCR Mixer MainMICADCR Switch", on ? "1" : "0"); ctl_set("Mic Function", on ? "1" : "0");
+  }
+}
+static int cap_probar(const char *a, const char *b, int rate, int ch) {
+  int fd = abrir(a, b, O_RDONLY | O_NONBLOCK); if (fd < 0) return errno == ENOENT ? -1 : -(1000 + errno);
+  struct snd_pcm_hw_params hw; intervalo_libre(&hw);
+  mascara(&hw, SNDRV_PCM_HW_PARAM_ACCESS, SNDRV_PCM_ACCESS_RW_INTERLEAVED);
+  mascara(&hw, SNDRV_PCM_HW_PARAM_FORMAT, SNDRV_PCM_FORMAT_S16_LE);
+  mascara(&hw, SNDRV_PCM_HW_PARAM_SUBFORMAT, SNDRV_PCM_SUBFORMAT_STD);
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_CHANNELS, ch); intervalo(&hw, SNDRV_PCM_HW_PARAM_SAMPLE_BITS, 16);
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_FRAME_BITS, 16 * ch); intervalo(&hw, SNDRV_PCM_HW_PARAM_RATE, rate);
+  struct snd_pcm_hw_params copia = hw;
+  intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, rate / 50 / 160 * 160 ? rate / 50 / 160 * 160 : 160); intervalo(&hw, SNDRV_PCM_HW_PARAM_PERIODS, 8);
+  if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { int e1 = errno; hw = copia; if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) { close(fd); return -(3000 + e1); } }
+  if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0 || ioctl(fd, SNDRV_PCM_IOCTL_START) < 0) { int e = errno; close(fd); return -(4000 + e); }
+  cap_fd = fd; cap_tasa = rate; cap_can = ch; cap_pos = 0; cap_ant = 0;
+  return 0;
+}
+int sonido_grabar_iniciar(void) {
+  pthread_mutex_lock(&mx_snd);
+  if (cap_fd >= 0) { pthread_mutex_unlock(&mx_snd); return 0; }
+  int c = ctl_open(); if (c == 0) { ruta_samsung(); ruta_mic(1); }
+  static const int rates[] = {16000, 8000, 48000, 44100}, chs[] = {1, 2};
+  int card = tarjeta >= 0 ? tarjeta : 0, e = -1; char intentos[96] = "";
+  for (int dev = 0; dev < 4 && cap_fd < 0; dev++)
+    for (int r = 0; r < 4 && cap_fd < 0; r++) for (int k = 0; k < 2 && cap_fd < 0; k++) {
+      char a[48], b[48]; snprintf(a, sizeof a, "/dev/snd/pcmC%dD%dc", card, dev); snprintf(b, sizeof b, "/dev/pcmC%dD%dc", card, dev);
+      e = cap_probar(a, b, rates[r], chs[k]);
+      if (e == -1) { r = 4; break; }
+      if (e && r == 0 && k == 0) { char t[20]; snprintf(t, sizeof t, "D%d:%d ", dev, -e); strncat(intentos, t, sizeof intentos - strlen(intentos) - 1); }
+    }
+  if (cap_fd >= 0) snprintf(sonido_diag, sizeof sonido_diag, "micrófono ok: %d Hz %d canal(es)", cap_tasa, cap_can);
+  else snprintf(sonido_diag, sizeof sonido_diag, "micrófono: no abre (%s, controles %d)", intentos[0] ? intentos : "sin dispositivo de captura", ctl_n);
+  pthread_mutex_unlock(&mx_snd);
+  return cap_fd >= 0 ? 0 : -1;
+}
+int sonido_grabar_leer(short *d, int max, int *nivel) {
+  if (cap_fd < 0) return -1;
+  struct pollfd p = {cap_fd, POLLIN, 0}; poll(&p, 1, 100);
+  static short b[4096 * 2]; struct snd_xferi x = {0, b, 4096};
+  int r = ioctl(cap_fd, SNDRV_PCM_IOCTL_READI_FRAMES, &x);
+  if (r < 0) {
+    if (errno == EPIPE) { ioctl(cap_fd, SNDRV_PCM_IOCTL_PREPARE); ioctl(cap_fd, SNDRV_PCM_IOCTL_START); }   // se lleno: seguir
+    if (errno == EAGAIN || errno == EPIPE) { *nivel = 0; return 0; }
+    return -1;
+  }
+  // a 16 kHz mono (interpolacion lineal) y nivel de la voz
+  int n = 0, pico = 0; double paso = (double)cap_tasa / 16000;
+  while (cap_pos < x.result && n < max) {
+    int i = (int)cap_pos; double fr = cap_pos - i;
+    short s1 = cap_can == 2 ? (short)((b[2 * i] + b[2 * i + 1]) / 2) : b[i];
+    short s0 = i == 0 ? cap_ant : cap_can == 2 ? (short)((b[2 * i - 2] + b[2 * i - 1]) / 2) : b[i - 1];
+    short s = (short)(s0 + (s1 - s0) * fr); d[n++] = s; if (abs(s) > pico) pico = abs(s);
+    cap_pos += paso;
+  }
+  cap_pos -= x.result; if (x.result) cap_ant = cap_can == 2 ? (short)((b[2 * x.result - 2] + b[2 * x.result - 1]) / 2) : b[x.result - 1];
+  *nivel = pico * 100 / 32768 * 3; if (*nivel > 100) *nivel = 100;
+  return n;
+}
+void sonido_grabar_parar(void) {
+  pthread_mutex_lock(&mx_snd);
+  if (cap_fd >= 0) { ioctl(cap_fd, SNDRV_PCM_IOCTL_DROP); close(cap_fd); cap_fd = -1; }
+  if (ctl_open() == 0) ruta_mic(0);
+  pthread_mutex_unlock(&mx_snd);
+}

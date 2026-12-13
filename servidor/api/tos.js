@@ -14,8 +14,9 @@ import permiso from '../rutas/permiso.js';
 import puente from '../rutas/puente.js';
 import radios from '../rutas/radios.js';
 import responder from '../rutas/responder.js';
+import voz from '../rutas/voz.js';
 
-const RUTAS = { ajustes, captura, chat, claude, 'consumo-claude': consumoClaude, consumo, estado, galeria, linea, permiso, puente, radios, responder };
+const RUTAS = { ajustes, captura, chat, claude, 'consumo-claude': consumoClaude, consumo, estado, galeria, linea, permiso, puente, radios, responder, voz };
 
 export default function handler(req, res) {
   const u = new URL(req.url, 'http://x');

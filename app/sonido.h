@@ -12,3 +12,7 @@ void sonido_cerrar(void);
 // Devuelve 0, o -1 si no hay sonido. *sesion cambia cada vez que el PCM se abrio de nuevo.
 int sonido_musica(const short *d, int cuadros);
 void sonido_formato(int *tasa_hz, int *canales_n, int *sesion);
+// microfono (dictado): graba en 16 kHz mono. iniciar devuelve 0 o un error (sonido_diag explica cual).
+int sonido_grabar_iniciar(void);
+int sonido_grabar_leer(short *d, int max, int *nivel);   // muestras leidas (16 kHz mono), -1 error; nivel 0..100
+void sonido_grabar_parar(void);
