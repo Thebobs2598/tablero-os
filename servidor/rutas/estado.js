@@ -11,19 +11,32 @@ const SEIS_HORAS = 6 * 3600 * 1000;
 let vercelCache = { t: 0, lineas: [] };
 const MAX_PROYECTOS = 16;   // el TOS lee como mucho 8 KB por consulta
 
-// Una sola llamada a Vercel: los ultimos 100 despliegues de la cuenta, y de ahi el mas reciente de cada proyecto
-// (antes eran los 6 ultimos y el propio tablero, que despliega en cada push, tapaba a los demas).
+// La cuenta tiene dos espacios: el personal y el equipo por defecto de Vercel (los proyectos nuevos suelen quedar en el
+// equipo). Se piden los ultimos 100 despliegues de cada espacio (en paralelo) y se toma el mas reciente de cada
+// proyecto. El id del equipo se averigua una vez por instancia con /v2/user (o se fija con VERCEL_TEAM_ID).
+let equipos = null;
+async function espacios(token) {
+  if (equipos) return equipos;
+  const h = { headers: { Authorization: `Bearer ${token}` } }, ids = new Set();
+  if (process.env.VERCEL_TEAM_ID) ids.add(process.env.VERCEL_TEAM_ID);
+  try { const u = await (await fetch('https://api.vercel.com/v2/user', h)).json(); if (u?.user?.defaultTeamId) ids.add(u.user.defaultTeamId); } catch {}
+  try { const t = await (await fetch('https://api.vercel.com/v2/teams?limit=10', h)).json(); for (const x of t?.teams || []) ids.add(x.id); } catch {}
+  equipos = ['', ...ids];   // '' = espacio personal
+  return equipos;
+}
 async function vercel() {
   if (Date.now() - vercelCache.t < 30000) return vercelCache.lineas;
   const token = process.env.VERCEL_TOKEN;
   if (!token) return [{ creado: 0, l: 'E|Falta VERCEL_TOKEN' }];
-  const q = new URLSearchParams({ limit: '100' });
-  if (process.env.VERCEL_TEAM_ID) q.set('teamId', process.env.VERCEL_TEAM_ID);
-  const r = await fetch(`https://api.vercel.com/v6/deployments?${q}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!r.ok) return [{ creado: 0, l: `E|Vercel respondio ${r.status}` }];
-  const j = await r.json();
+  const lotes = await Promise.all((await espacios(token)).map(async (team) => {
+    const q = new URLSearchParams({ limit: '100' }); if (team) q.set('teamId', team);
+    try { const r = await fetch(`https://api.vercel.com/v6/deployments?${q}`, { headers: { Authorization: `Bearer ${token}` } });
+      return r.ok ? { deps: (await r.json()).deployments || [] } : { error: r.status }; } catch { return { error: 'red' }; }
+  }));
+  const todos = lotes.flatMap((l) => l.deps || []);
+  if (!todos.length && lotes.some((l) => l.error)) return [{ creado: 0, l: `E|Vercel respondio ${lotes.find((l) => l.error).error}` }];
   const vistos = new Set(), lineas = [];
-  const deps = (j.deployments || []).sort((a, b) => (b.created || b.createdAt || 0) - (a.created || a.createdAt || 0));
+  const deps = todos.sort((a, b) => (b.created || b.createdAt || 0) - (a.created || a.createdAt || 0));
   for (const d of deps) {
     const clave = d.projectId || d.name;
     if (vistos.has(clave)) continue;
