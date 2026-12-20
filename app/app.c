@@ -27,7 +27,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "35"
+#define APP_VERSION "36"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -483,7 +483,21 @@ static void cambiar_volumen(int d, int aviso) {
 }
 // cuadro flotante "Volumen N" (botones fisicos) encima de cualquier pantalla
 static char tecla_aviso[64]; static time_t tecla_aviso_hasta;
+// notificacion "Claude terminó": arriba, unos segundos, con el prompt de la tarea; luego se quita sola
+static char noti_proy[48], noti_txt[96]; static time_t noti_hasta; static int noti_rebloquear;
 static void flip(void) {
+  if (time(0) < noti_hasta) {
+    rect(14, 40, W - 28, 96, 18, 30, 22); frame(14, 40, W - 28, 96, 2, 102, 187, 106);
+    char t[96]; snprintf(t, sizeof t, "Claude terminó%s%s", noti_proy[0] ? " · " : "", noti_proy); recortar(t, 40);
+    text(28, 48, F_SML, 102, 187, 106, t);
+    // el prompt en dos lineas (cortando en un espacio si se puede)
+    char a[64] = "", b[64] = ""; const char *p = noti_txt; int n = strlen(p);
+    if (n <= 40) snprintf(a, sizeof a, "%s", p);
+    else { int c = 40; while (c > 20 && p[c] != ' ') c--; if (p[c] != ' ') c = 40;
+           snprintf(a, sizeof a, "%.*s", c, p); snprintf(b, sizeof b, "%s", p + c + (p[c] == ' ')); recortar(b, 40); }
+    text(28, 76, F_SML, 240, 240, 240, a);
+    if (b[0]) text(28, 102, F_SML, 240, 240, 240, b);
+  }
   int seg = captura_grabando();
   if (seg) {   // grabando: punto rojo y tiempo arriba a la derecha
     char t[24]; snprintf(t, sizeof t, "REC %d:%02d", (seg - 1) / 60, (seg - 1) % 60);
@@ -1142,7 +1156,8 @@ int main(void) {
       tecla = 0; ultimo_dibujo = 0;
     }
     if (toque || tecla) {
-      actividad = now;
+      actividad = now; noti_rebloquear = 0;
+      if (toque && now < noti_hasta) noti_hasta = 0;   // tocar quita la notificacion
       if (bloqueado) { bloqueado = 0; ahorro(0); pantalla(1); gfx_backlight(brillos[bi]); toque = 0; }  // primero despertar
       else if (alarma_on && !con_pend) { alarma_on = 0; toque = 0; }                                    // luego silenciar
       else if (tecla == KEY_POWER && !con_pend) { bloqueado = 1; }
@@ -1259,7 +1274,13 @@ int main(void) {
         }
         if (l[0] == 'C' && nf >= 6) {
           const char *prev = antes(f[1], f[2]);
-          int nuevo = strcmp(f[2], "espera") == 0 && (prev ? strcmp(prev, "espera") != 0 : (primera_carga ? atoi(f[3]) < 120 : 1));
+          if (!strcmp(f[2], "termino") && prev && strcmp(prev, "termino") && !datos_de_memoria) {   // Claude acabo una tarea
+            snprintf(noti_proy, sizeof noti_proy, "%s", streamer ? alias(f[1]) : f[1]);
+            snprintf(noti_txt, sizeof noti_txt, "%s", streamer || !f[5][0] ? "Tarea terminada" : f[5]);
+            noti_hasta = now + 8; vibrar(150);
+            if (bloqueado && !alarma_on) { bloqueado = 0; ahorro(0); pantalla(1); gfx_backlight(brillos[bi]); noti_rebloquear = 1; }
+          }
+          int nuevo =strcmp(f[2], "espera") == 0 && (prev ? strcmp(prev, "espera") != 0 : (primera_carga ? atoi(f[3]) < 120 : 1));
           if (nuevo && !datos_de_memoria) {
             int permiso = strcasestr(f[4], "permission") || strcasestr(f[4], "permiso");
             snprintf(alarma_proy, sizeof alarma_proy, "%s", streamer ? alias(f[1]) : f[1]);
@@ -1292,6 +1313,8 @@ int main(void) {
       act_fase = ACT_ERROR; snprintf(act_msg, sizeof act_msg, "No pude iniciar la versión nueva");
     }
     // ---------------- bloqueo automatico
+    // la notificacion encendio la pantalla y nadie la toco: al quitarse, la pantalla vuelve a apagarse
+    if (noti_rebloquear && now >= noti_hasta) { noti_rebloquear = 0; if (!alarma_on && !con_pend) bloqueado = 1; }
     if (!bloqueado && !alarma_on && !con_pend && autos[ai] && now - actividad > autos[ai]) bloqueado = 1;
     static int estaba_bloqueado;
     if (bloqueado && !estaba_bloqueado) {
