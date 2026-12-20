@@ -27,7 +27,7 @@
 #include <sys/stat.h>
 #include "mbedtls/sha256.h"
 
-#define APP_VERSION "36"
+#define APP_VERSION "37"
 #define REPO_HOST "raw.githubusercontent.com"
 #define CONFIG_PATH "/Thebobs2598/tablero-os/main/release/config.txt"
 
@@ -1050,7 +1050,7 @@ static void dibujar_vercel(const char *d, int edad) {
 // recuerda el ultimo estado de cada proyecto para detectar cuando pasa a "Te espera"
 // (48: ahora llegan hasta 16 proyectos de Vercel ademas de las sesiones de Claude; al llenarse se reemplaza en rueda)
 #define NMEM 48
-static struct { char clave[80]; char estado[16]; } mem[NMEM]; static int nmem, mem_rueda, primera_carga = 1;
+static struct { char clave[128]; char estado[16]; } mem[NMEM]; static int nmem, mem_rueda, primera_carga = 1;
 static const char *antes(const char *clave, const char *nuevo) {
   static char prev[16];
   for (int i = 0; i < nmem; i++) if (!strcmp(mem[i].clave, clave)) {
@@ -1273,8 +1273,14 @@ int main(void) {
           continue;
         }
         if (l[0] == 'C' && nf >= 6) {
-          const char *prev = antes(f[1], f[2]);
-          if (!strcmp(f[2], "termino") && prev && strcmp(prev, "termino") && !datos_de_memoria) {   // Claude acabo una tarea
+          // la clave es proyecto + prompt (no solo el proyecto): con dos sesiones del mismo proyecto, una terminada y
+          // otra trabajando, la clave por proyecto alternaba de estado en cada consulta y avisaba una y otra vez
+          char kc[128]; snprintf(kc, sizeof kc, "c:%s|%s", f[1], f[5]);
+          const char *prev = antes(kc, f[2]);
+          static char noti_ult[128]; static time_t noti_ult_t;   // seguro: la misma tarea no avisa de nuevo en 10 min
+          if (!strcmp(f[2], "termino") && prev && strcmp(prev, "termino") && !datos_de_memoria
+              && (strcmp(noti_ult, kc) || now - noti_ult_t > 600)) {   // Claude acabo una tarea
+            snprintf(noti_ult, sizeof noti_ult, "%s", kc); noti_ult_t = now;
             snprintf(noti_proy, sizeof noti_proy, "%s", streamer ? alias(f[1]) : f[1]);
             snprintf(noti_txt, sizeof noti_txt, "%s", streamer || !f[5][0] ? "Tarea terminada" : f[5]);
             noti_hasta = now + 8; vibrar(150);
