@@ -19,7 +19,7 @@ El usuario escribe en español: responde y comenta el código en español.
 
 - `app/` — la app (lo que se ve). `app.c` es el bucle principal y las pantallas; módulos: `sonido.c` (ALSA con ioctl),
   `radio.c` (MP3 con minimp3), `temas.c` (temas y fondos), `memoria.c`, `captura.c` (fotos y video a Vercel Blob),
-  `wifi.c` (wpa_supplicant + DHCP), `equipo.c` (botones, vibrador, batería, ahorro).
+  `wifi.c` (wpa_supplicant + DHCP), `equipo.c` (botones, vibrador, batería, ahorro), `voz.c` (dictado por voz del chat).
 - `common/` — gráficos (`gfx.c`, framebuffer, fuente Latin-1: solo se pueden dibujar caracteres hasta U+00FF), red
   (`net.c`, HTTPS con mbedTLS).
 - `base/` — PID 1: dispositivos, WiFi, hora, descarga y supervisión de la app (OTA).
@@ -41,7 +41,10 @@ y un `sh` (en Windows, Git Bash).
 MBEDTLS=../mbedtls sh tools/build.sh
 # publicar: sube APP_VERSION en app/app.c ANTES de compilar, luego
 sh tools/publicar.sh
-git add -A && git commit -m "..." && git push      # el teléfono la instala en <= 5 min, o al tocar Más -> Buscar actualización
+git add -A
+git diff --cached      # revísalo antes de seguir: el repositorio es público (ver "Reglas que no se rompen")
+# solo si no hay datos sensibles:
+git commit -m "..." && git push      # el teléfono la instala en <= 5 min, o al tocar Más -> Buscar actualización
 ```
 
 - Sube siempre `APP_VERSION` en `app/app.c` cuando publiques; si no cambia, el teléfono no se actualiza.
